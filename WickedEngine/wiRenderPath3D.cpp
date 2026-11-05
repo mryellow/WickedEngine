@@ -2401,6 +2401,12 @@ namespace wi
 				std::swap(rt_read, rt_write);
 			}
 
+			if (RenderBeforeTonemap(cmd, depthBuffer_Copy, rt_first == nullptr ? *rt_read : *rt_first, *rt_write))
+			{
+				rt_first = nullptr;
+				std::swap(rt_read, rt_write);
+			}
+
 			for (auto& x : custom_post_processes)
 			{
 				if (x.stage == CustomPostprocess::Stage::BeforeTonemap)

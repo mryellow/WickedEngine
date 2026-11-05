@@ -190,6 +190,10 @@ namespace wi
 		virtual void RenderSceneMIPChain(wi::graphics::CommandList cmd) const;
 		virtual void RenderTransparents(wi::graphics::CommandList cmd) const;
 		virtual void RenderPostprocessChain(wi::graphics::CommandList cmd) const;
+		// WEBridge (mryellow/WickedEngine branch webridge): a pass at the BeforeTonemap stage with its own resources. Returns
+		// whether it wrote `output`. `depth` is depthBuffer_Copy (internal resolution, single sample).
+		virtual bool RenderBeforeTonemap(wi::graphics::CommandList cmd, const wi::graphics::Texture& depth,
+			const wi::graphics::Texture& input, const wi::graphics::Texture& output) const { return false; }
 
 		void DeleteGPUResources() override;
 		void ResizeBuffers() override;
