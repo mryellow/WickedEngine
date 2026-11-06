@@ -219,7 +219,9 @@ struct alignas(16) RenderBatch
 	{
 		this->meshIndex = meshIndex;
 		this->instanceIndex = instanceIndex;
-		this->distance = XMConvertFloatToHalf(distance);
+		// Clamped to the largest finite half: past it the conversion gives infinity, and the fade computed from
+		// GetDistance() then discards the object however large its fadeDistance is.
+		this->distance = XMConvertFloatToHalf(std::min(distance, 65504.0f));
 		this->sort_bits = sort_bits;
 		this->camera_mask = camera_mask;
 		this->lod_override = lod_override;
