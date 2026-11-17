@@ -2335,6 +2335,11 @@ void SetUpStates()
 	rs.multisample_enable = false;
 	rs.antialiased_line_enable = false;
 	rs.conservative_rasterization_enable = false;
+	// WEBridge (mygame docs/10752): every caster is drawn double-sided into the shadow maps. The terrain's greedy-merged quads
+	// meet in T-junctions, which rasterize with pinholes, so the ground's sun-facing skin alone lets specks of sunlight into
+	// a bore beneath it; drawn double-sided, the bore's own ceiling casts as well and covers almost all of them. Measured at
+	// no frame cost.
+	rs.cull_mode = CullMode::NONE;
 	rasterizers[RSTYPE_SHADOW] = rs;
 	rs.cull_mode = CullMode::NONE;
 	rasterizers[RSTYPE_SHADOW_DOUBLESIDED] = rs;
