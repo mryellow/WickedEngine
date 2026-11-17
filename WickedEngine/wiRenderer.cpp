@@ -3082,15 +3082,20 @@ inline void CreateDirLightShadowCams(const LightComponent& light, CameraComponen
 		// culling extrusion for frustum:
 		//	This only affects the frustum, which is for frustum culling draw call selection
 		//	It is coarser to allow far away casters to be drawn. Far away casters can be outside real projection, and their depth will be clamped (depth clip is off)
+		//	WEBridge (mygame docs/10752 §2.2): a centimetre world. Away from the sun (+z) the frustum reaches the projection's own
+		//	depth, 4 radii, past which no receiver lies. Toward the sun (-z) it reaches that plus farPlane / sinElevation, which
+		//	holds every caster on a receiver's sunward ray below the far plane's height, so every caster of every receiver in
+		//	the projection is drawn (clamped to the projection's sun end when beyond it).
 		{
 			XMFLOAT3 _min;
 			XMFLOAT3 _max;
 			XMStoreFloat3(&_min, vMin);
 			XMStoreFloat3(&_max, vMax);
-			float ext = abs(_center.z - _min.z);
-			ext = std::max(ext, std::min(2000.0f, farPlane) * 0.5f);
-			_min.z = _center.z - ext;
-			_max.z = _center.z + ext;
+			const float projectionDepth = abs(_center.z - _min.z) * 4;
+			const float sinElevation = -XMVectorGetY(to);
+			assert(sinElevation > 0); // the sun is above the horizon (WEBridge App.cpp fixes it at 45 degrees)
+			_min.z = _center.z - (projectionDepth + farPlane / sinElevation);
+			_max.z = _center.z + projectionDepth;
 
 			// For the frustum, it is extended in Z for culling
 			const XMMATRIX lightProjection = XMMatrixOrthographicOffCenterLH(_min.x, _max.x, _min.y, _max.y, _max.z, _min.z); // notice reversed Z!
