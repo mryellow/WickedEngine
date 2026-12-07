@@ -8,6 +8,9 @@
 
 namespace wi
 {
+	// The depth range the foreground (first-person) draws use, [1 - range, 1] in reversed Z: here so that a renderer
+	// reading the depth buffer after the frame reads the value the frame was drawn with.
+	inline constexpr float foreground_depth_range = 0.01f;
 
 	class RenderPath3D : public RenderPath2D
 	{

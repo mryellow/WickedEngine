@@ -12,8 +12,6 @@ using namespace wi::ecs;
 
 namespace wi
 {
-	static constexpr float foreground_depth_range = 0.01f;
-
 	void RenderPath3D::DeleteGPUResources()
 	{
 		rtMain = {};
