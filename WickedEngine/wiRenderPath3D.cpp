@@ -283,7 +283,9 @@ namespace wi
 			desc.sample_count = getMSAASampleCount();
 			desc.layout = ResourceState::DEPTHSTENCIL;
 			desc.format = wi::renderer::format_depthbuffer_main;
-			desc.bind_flags = BindFlag::DEPTH_STENCIL;
+			// Readable too, so the application can tell the first-person foreground by its squeezed depth range
+			// (foreground_depth_range), which the resolved depthBuffer_Copy does not keep.
+			desc.bind_flags = BindFlag::DEPTH_STENCIL | BindFlag::SHADER_RESOURCE;
 			device->CreateTexture(&desc, nullptr, &depthBuffer_Main);
 			device->SetName(&depthBuffer_Main, "renderpath3D.depthBuffer_Main");
 

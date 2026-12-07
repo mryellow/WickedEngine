@@ -241,7 +241,8 @@ namespace wi
 		// The 3D scene rendering without 2D overlay that is used in Compose() to combine the final image
 		const wi::graphics::Texture& GetRenderResult3D() const { return *GetLastPostprocessRT(); }
 
-		// The depth stencil of the 3D rendering (not texture compatible, only depth-stencil)
+		// The depth stencil of the 3D rendering, readable by a shader (can be MSAA). Unlike depthBuffer_Copy, which is resolved
+		// from the visibility buffer, it holds the foreground in [1 - foreground_depth_range, 1].
 		const wi::graphics::Texture* GetDepthStencil() const override { return &depthBuffer_Main; }
 
 		// The 3D render result's blurred version that can be used for GUI background blur
