@@ -19,6 +19,7 @@
 #include "Utility/liberation_sans.h"
 #include "Utility/stb_truetype.h"
 
+#include <atomic>
 #include <fstream>
 #include <mutex>
 
@@ -32,6 +33,7 @@ namespace wi::font
 		static thread_local wi::Canvas canvas;
 
 		static Texture texture;
+		static std::atomic<uint32_t> atlas_version{ 0 };
 
 		struct FontStyle
 		{
@@ -282,6 +284,7 @@ namespace wi::font
 		glyph_lookup.clear();
 		rect_lookup.clear();
 		bitmap_lookup.clear();
+		atlas_version++;
 	}
 	void UpdateAtlas(float upscaling)
 	{
@@ -380,6 +383,7 @@ namespace wi::font
 				glyph.fontStyle = fontStyle;
 			}
 			pendingGlyphs.clear();
+			atlas_version++;
 
 			// Setup packer, this will allocate memory if needed:
 			static thread_local wi::rectpacker::State packer;
@@ -449,6 +453,10 @@ namespace wi::font
 	const Texture* GetAtlas()
 	{
 		return &texture;
+	}
+	uint32_t GetAtlasVersion()
+	{
+		return atlas_version.load();
 	}
 	int AddFontStyle(const std::string& fontName)
 	{

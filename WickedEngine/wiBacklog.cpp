@@ -12,6 +12,7 @@
 #include "wiGUI.h"
 #include "wiTimer.h"
 
+#include <algorithm>
 #include <mutex>
 #include <deque>
 #include <limits>
@@ -35,7 +36,6 @@ namespace wi::backlog
 	wi::font::Params font_params;
 	wi::Color backgroundColor = wi::Color(17, 30, 43, 255);
 	Texture backgroundTex;
-	bool refitscroll = false;
 	wi::gui::TextInputField inputField;
 	wi::gui::Button toggleButton;
 	wi::gui::GUI GUI;
@@ -45,7 +45,6 @@ namespace wi::backlog
 	bool locked = false;
 	bool blockLuaExec = false;
 	LogLevel logLevel = LogLevel::Default;
-	LogLevel unseen = LogLevel::None;
 
 	std::deque<LogEntry> history;
 	std::mutex historyLock;
@@ -56,7 +55,6 @@ namespace wi::backlog
 		std::thread writerThread;
 		std::mutex queueMutex;
 		std::condition_variable queueEntriesCondition;
-		std::condition_variable queueEmptyCondition;
 		std::deque<std::string> writeQueue;
 		std::atomic<bool> running{ false };
 		std::atomic<bool> initialized{ false };
@@ -64,11 +62,13 @@ namespace wi::backlog
 		wi::Timer lastFlushTimer;
 		std::ofstream logFileStream;
 		std::string currentLogFilePath;
-		std::mutex flushMutex; // Synchronous flush requests
+		std::deque<std::string> writing; // entries taken from the queue, being written
+		std::mutex streamMutex; // guards the file stream, and is held from taking entries until they are written, so they are written once and in order whichever thread does it. Locked before queueMutex
 
 		void Start(const std::string& filepath)
 		{
-			if (initialized.exchange(true))
+			std::scoped_lock lock(streamMutex);
+			if (initialized.load())
 			{
 				return;
 			}
@@ -86,6 +86,7 @@ namespace wi::backlog
 			writerThread = std::thread([this]() {
 				WriterLoop();
 			});
+			initialized = true;
 		}
 
 		void Stop()
@@ -104,7 +105,8 @@ namespace wi::backlog
 			}
 
 			// Final flush of any remaining entries
-			FlushQueue();
+			std::scoped_lock lock(streamMutex);
+			FlushQueue_locked();
 
 			if (logFileStream.is_open())
 			{
@@ -119,27 +121,16 @@ namespace wi::backlog
 		{
 			while (running.load())
 			{
-				std::unique_lock lock(queueMutex);
+				{
+					// Wait for new entries or timeout for periodic flush
+					std::unique_lock lock(queueMutex);
+					queueEntriesCondition.wait_for(lock, std::chrono::milliseconds(100), [this]() {
+						return !writeQueue.empty() || !running.load();
+					});
+				}
 
-				// Wait for new entries or timeout for periodic flush
-				auto timeout = std::chrono::milliseconds(100);
-				queueEntriesCondition.wait_for(lock, timeout, [this]() {
-					return !writeQueue.empty() || !running.load();
-				});
-
-				if (!running.load() && writeQueue.empty())
-					break;
-
-				// Process all queued entries
-				static std::deque<std::string> localQueue;
-				std::swap(localQueue, writeQueue);
-				lock.unlock();
-
-				// Notify waiters that queue is now empty after swap
-				queueEmptyCondition.notify_all();
-
-				WriteEntries(localQueue);
-				localQueue.clear();
+				std::scoped_lock lock(streamMutex);
+				WriteQueue_locked();
 
 				// Check for auto-flush interval
 				const auto interval = autoFlushInterval.load();
@@ -154,29 +145,26 @@ namespace wi::backlog
 			}
 		}
 
-		void WriteEntries(const std::deque<std::string>& entries)
+		// Writes every queued entry to the file, streamMutex must be held
+		void WriteQueue_locked()
 		{
-			if (!logFileStream.is_open())
 			{
-				return;
+				std::scoped_lock lock(queueMutex);
+				std::swap(writing, writeQueue);
 			}
-
-			for (const auto& entry : entries)
+			if (logFileStream.is_open())
 			{
-				logFileStream.write(entry.c_str(), entry.length());
+				for (const auto& entry : writing)
+				{
+					logFileStream.write(entry.c_str(), entry.length());
+				}
 			}
+			writing.clear();
 		}
 
-		void FlushQueue()
+		void FlushQueue_locked()
 		{
-			std::unique_lock lock(queueMutex);
-			static thread_local std::deque<std::string> localQueue;
-			std::swap(localQueue, writeQueue);
-			lock.unlock();
-
-			WriteEntries(localQueue);
-			localQueue.clear();
-
+			WriteQueue_locked();
 			if (logFileStream.is_open())
 			{
 				logFileStream.flush();
@@ -195,26 +183,12 @@ namespace wi::backlog
 
 		void FlushSync()
 		{
-			std::scoped_lock lock(flushMutex);
+			std::scoped_lock lock(streamMutex);
 			if (!initialized.load())
 			{
 				return;
 			}
-
-			// Signal and wait for queue to be processed
-			std::unique_lock queueLock(queueMutex);
-			if (!writeQueue.empty())
-			{
-				queueEntriesCondition.notify_one();
-				queueEmptyCondition.wait(queueLock, [this] { return writeQueue.empty(); });
-			}
-			queueLock.unlock();
-
-			// Force file flush
-			if (logFileStream.is_open())
-			{
-				logFileStream.flush();
-			}
+			FlushQueue_locked();
 		}
 
 		void SetAutoFlushInterval(uint32_t ms)
@@ -224,10 +198,10 @@ namespace wi::backlog
 
 		void UpdateLogFilePath(const std::string& newPath)
 		{
-			std::scoped_lock lock(flushMutex);
+			std::scoped_lock lock(streamMutex);
 
 			// Flush and close current file
-			FlushQueue();
+			FlushQueue_locked();
 			if (logFileStream.is_open())
 			{
 				logFileStream.close();
@@ -245,7 +219,11 @@ namespace wi::backlog
 	{
 		// These must have common lifetime and destruction order, so keep them together in a struct:
 		std::deque<LogEntry> entries;
-		std::mutex entriesLock;
+		uint64_t posted = 0; // count of every entry ever posted, so the entries held are numbered [posted - entries.size(), posted)
+		size_t linebreaks = 0; // count of the line breaks in the entries held
+		bool refitscroll = false;
+		LogLevel unseen = LogLevel::None;
+		std::mutex entriesLock; // guards all of the above, entries are posted from any thread
 
 		InternalState() = default;
 		~InternalState()
@@ -265,6 +243,16 @@ namespace wi::backlog
 			_forEachLogEntry_unsafe([&](auto&& entry) {retval += entry.text;});
 			return retval;
 		}
+		// The height of getText() without wrapping, the same as wi::font::TextHeight() gives, but without laying out the text
+		//	entriesLock must be held
+		float GetTextHeight_locked() const
+		{
+			if (entries.empty())
+			{
+				return 0;
+			}
+			return float(linebreaks + 1) * (float(font_params.size) + font_params.spacingY);
+		}
 		void _forEachLogEntry_unsafe(const std::function<void(const LogEntry&)>& cb) const
 		{
 			for (auto& entry : entries)
@@ -273,6 +261,62 @@ namespace wi::backlog
 			}
 		}
 	} internal_state;
+
+	// The entries as they are laid out on screen, used only by the thread that draws.
+	//	An entry is copied and measured once, when it is first drawn after being posted, and a frame then
+	//	draws only the entries that are on screen.
+	struct DisplayState
+	{
+		struct Line
+		{
+			LogEntry entry;
+			double top = 0; // distance from the top of the first line ever measured, only differences are meaningful
+		};
+		std::deque<Line> lines; // numbered as the entries are (see InternalState::posted), [taken - lines.size(), taken)
+		uint64_t taken = 0;
+		double bottom = 0; // where the next line begins
+
+		// What the lines were measured with:
+		float h_wrap = -1;
+		int size = 0;
+		float spacingY = 0;
+		uint32_t atlas_version = 0;
+
+		// Matches the lines to the entries held. params.cursor must be at the origin
+		//	internal_state.entriesLock must be held, so nothing that could post may be called here
+		void Take_locked()
+		{
+			const uint64_t first = internal_state.posted - internal_state.entries.size();
+			while (!lines.empty() && taken - lines.size() < first)
+			{
+				lines.pop_front();
+			}
+			for (taken = std::max(taken, first); taken < internal_state.posted; ++taken)
+			{
+				lines.emplace_back().entry = internal_state.entries[size_t(taken - first)];
+			}
+		}
+
+		// Measures the lines numbered from first_new, or all of them if the layout itself changed
+		void Measure(const wi::font::Params& params, uint64_t first_new)
+		{
+			const uint32_t current_atlas_version = wi::font::GetAtlasVersion();
+			if (h_wrap != params.h_wrap || size != params.size || spacingY != params.spacingY || atlas_version != current_atlas_version)
+			{
+				h_wrap = params.h_wrap;
+				size = params.size;
+				spacingY = params.spacingY;
+				atlas_version = current_atlas_version;
+				first_new = 0;
+			}
+			const uint64_t first = taken - lines.size();
+			for (size_t i = size_t(std::max(first, first_new) - first); i < lines.size(); ++i)
+			{
+				lines[i].top = bottom;
+				bottom += wi::font::TextCursor(lines[i].entry.text, params).position.y;
+			}
+		}
+	} display_state;
 
 	void Flush()
 	{
@@ -419,7 +463,11 @@ namespace wi::backlog
 					inputField.SetAsActive();
 				}
 
-				const float textheight = wi::font::TextHeight(getText(), font_params); // only call when it's active, this allocates
+				float textheight = 0;
+				{
+					std::scoped_lock lck(internal_state.entriesLock);
+					textheight = internal_state.GetTextHeight_locked();
+				}
 				scrollbar.SetListLength(std::max(textheight, canvas.GetLogicalHeight()));
 				autoscroll = 0; // when scrollbar active then no autoscroll
 			}
@@ -537,9 +585,21 @@ namespace wi::backlog
 		wi::font::SetCanvas(canvas); // always set here as it can be called from outside...
 		wi::font::Params params = font_params;
 		params.cursor = {};
+
+		bool refitscroll = false;
+		float textheight = 0;
+		const uint64_t first_new = display_state.taken;
+		{
+			// Only copy here, because drawing text while locking is not safe because an error inside might try to lock again!
+			std::scoped_lock lck(internal_state.entriesLock);
+			display_state.Take_locked();
+			textheight = internal_state.GetTextHeight_locked();
+			std::swap(refitscroll, internal_state.refitscroll);
+			internal_state.unseen = LogLevel::None;
+		}
+
 		if (refitscroll)
 		{
-			const float textheight = wi::font::TextHeight(getText(), font_params);
 			const float limit = canvas.GetLogicalHeight() - 50;
 			if (scrollbar.GetOffset() + textheight > limit)
 			{
@@ -549,7 +609,6 @@ namespace wi::backlog
 			{
 				autoscroll = limit - textheight;
 			}
-			refitscroll = false;
 		}
 		params.posX = 5;
 		params.posY = pos + scrollbar.GetOffset() + autoscroll;
@@ -559,16 +618,28 @@ namespace wi::backlog
 			params.enableLinearOutputMapping(9);
 		}
 
-		static std::deque<LogEntry> entriesCopy;
+		display_state.Measure(params, first_new);
 
-		internal_state.entriesLock.lock();
-		// Force copy because drawing text while locking is not safe because an error inside might try to lock again!
-		entriesCopy = internal_state.entries;
-		internal_state.entriesLock.unlock();
-
-		for (auto& x : entriesCopy)
+		const std::deque<DisplayState::Line>& lines = display_state.lines;
+		if (lines.empty())
 		{
-			switch (x.level)
+			return;
+		}
+
+		// Begin with the last line whose top is not below the top of the screen (one row earlier, as glyphs are padded),
+		//	and end with the last one that begins above the bottom of the screen:
+		const double origin = lines.front().top;
+		const double screen_top = origin - params.posY - params.size;
+		auto it = std::upper_bound(lines.begin(), lines.end(), screen_top, [](double y, const DisplayState::Line& line) { return y < line.top; });
+		if (it != lines.begin())
+		{
+			--it;
+		}
+		params.cursor.position.y = float(it->top - origin);
+
+		for (; it != lines.end() && params.posY + params.cursor.position.y < canvas.GetLogicalHeight(); ++it)
+		{
+			switch (it->entry.level)
 			{
 			case LogLevel::Warning:
 				params.color = wi::Color::Warning();
@@ -583,10 +654,8 @@ namespace wi::backlog
 				params.color = font_params.color;
 				break;
 			}
-			params.cursor = wi::font::Draw(x.text, params, cmd);
+			params.cursor = wi::font::Draw(it->entry.text, params, cmd);
 		}
-
-		unseen = LogLevel::None;
 	}
 
 	std::string getText()
@@ -602,6 +671,7 @@ namespace wi::backlog
 	{
 		std::scoped_lock lck(internal_state.entriesLock);
 		internal_state.entries.clear();
+		internal_state.linebreaks = 0;
 		scrollbar.SetOffset(0);
 	}
 	void post(const char* input, LogLevel level)
@@ -638,18 +708,23 @@ namespace wi::backlog
 		entry.level = level;
 
 		// Add to in-memory display buffer
-		internal_state.entriesLock.lock();
-		internal_state.entries.push_back(entry);
-		if (internal_state.entries.size() > deleteFromLine)
 		{
-			internal_state.entries.pop_front();
+			auto count_linebreaks = [](const std::string& text) { return (size_t)std::count(text.begin(), text.end(), '\n'); };
+			std::scoped_lock lck(internal_state.entriesLock);
+			internal_state.entries.push_back(entry);
+			internal_state.posted++;
+			internal_state.linebreaks += count_linebreaks(entry.text);
+			if (internal_state.entries.size() > deleteFromLine)
+			{
+				internal_state.linebreaks -= count_linebreaks(internal_state.entries.front().text);
+				internal_state.entries.pop_front();
+			}
+			internal_state.refitscroll = true;
+			internal_state.unseen = std::max(internal_state.unseen, level);
 		}
-		internal_state.entriesLock.unlock();
 
 		// Enqueue for async file writing
 		asyncWriter.Enqueue(str);
-
-		refitscroll = true;
 
 		switch (level)
 		{
@@ -664,8 +739,6 @@ namespace wi::backlog
 			wi::helper::DebugOut(str, wi::helper::DebugLevel::Error);
 			break;
 		}
-
-		unseen = std::max(unseen, level);
 
 		// Force an immediate flush on errors to prevent potential data loss
 		//	in case the application is about to crash
@@ -756,7 +829,8 @@ namespace wi::backlog
 
 	LogLevel GetUnseenLogLevelMax()
 	{
-		return unseen;
+		std::scoped_lock lck(internal_state.entriesLock);
+		return internal_state.unseen;
 	}
 
 	void SetLogFile(const std::string& path)

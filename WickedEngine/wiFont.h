@@ -161,6 +161,9 @@ namespace wi::font
 	// Call once per frame to update font atlas texture
 	//	upscaling : this should be the DPI upscaling factor, otherwise there will be no upscaling. Upscaling will cause glyphs to be cached at higher resolution.
 	void UpdateAtlas(float upscaling = 1.0f);
+	// Changes whenever the set of cached glyphs changes. Text is laid out with the cached glyphs only (a missing one is
+	//	skipped and requested for the next UpdateAtlas), so a measurement holds for as long as this returns the same value
+	uint32_t GetAtlasVersion();
 
 	// Draw text with specified parameters and return cursor for last word
 	//	The next Draw() can continue from where this left off by using the return value of this function
