@@ -309,9 +309,12 @@ namespace wi::renderer
 	// Draw shadow maps for each visible light that has associated shadow maps
 	void DrawSun(wi::graphics::CommandList cmd);
 	// Draw shadow maps for each visible light that has associated shadow maps
+	//	receivers_in_view : every place that reads a directional light's map this frame is in the view of vis.camera, and nothing reads
+	//		it a frame late. Then only the objects that can shadow a place in view are drawn into it (wiShadowCasters.h)
 	void DrawShadowmaps(
 		const Visibility& vis,
-		wi::graphics::CommandList cmd
+		wi::graphics::CommandList cmd,
+		bool receivers_in_view = false
 	);
 	// Draw debug world. You must also enable what parts to draw, eg. SetToDrawGridHelper, etc, see implementation for details what can be enabled.
 	void DrawDebugWorld(

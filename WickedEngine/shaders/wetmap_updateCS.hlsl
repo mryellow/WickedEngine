@@ -50,15 +50,16 @@ void main(uint DTid : SV_DispatchThreadID)
 		}
 	}
 
-	if(push.rain_amount > 0 && GetFrame().texture_shadowatlas_index >= 0 && any(GetFrame().rain_blocker_mad))
+	// This runs before the frame's shadow maps are drawn, so it reads the last frame's rain blocker by the last frame's matrix and rectangle
+	if(push.rain_amount > 0 && GetFrame().texture_shadowatlas_index >= 0 && any(GetFrame().rain_blocker_mad_prev))
 	{
 		Texture2D texture_shadowatlas = bindless_textures[descriptor_index(GetFrame().texture_shadowatlas_index)];
-		float3 shadow_pos = mul(GetFrame().rain_blocker_matrix, float4(world_pos, 1)).xyz;
+		float3 shadow_pos = mul(GetFrame().rain_blocker_matrix_prev, float4(world_pos, 1)).xyz;
 		float3 shadow_uv = clipspace_to_uv(shadow_pos);
 		float shadow = 1;
 		if (is_saturated(shadow_uv))
 		{
-			shadow_uv.xy = mad(shadow_uv.xy, GetFrame().rain_blocker_mad.xy, GetFrame().rain_blocker_mad.zw);
+			shadow_uv.xy = mad(shadow_uv.xy, GetFrame().rain_blocker_mad_prev.xy, GetFrame().rain_blocker_mad_prev.zw);
 
 			float cmp = shadow_pos.z + 0.001;
 			shadow  = texture_shadowatlas.SampleCmpLevelZero(sampler_cmp_depth, shadow_uv.xy, cmp, 2 * int2(-1, -1)).r;

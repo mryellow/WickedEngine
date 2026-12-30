@@ -1276,8 +1276,9 @@ namespace wi
 			cmd_shadowmap = device->BeginCommandList();
 			cmd = cmd_shadowmap;
 			device->WaitCommandList(cmd, cmd_prepareframe_async); // shadow map waits for UpdateRenderDataAsync (particle-shadowmap interaction)
-			wi::jobsystem::Execute(ctx, [this, cmd](wi::jobsystem::JobArgs args) {
-				wi::renderer::DrawShadowmaps(visibility_main, cmd);
+			const bool receivers_in_view = AreShadowReceiversInView();
+			wi::jobsystem::Execute(ctx, [this, cmd, receivers_in_view](wi::jobsystem::JobArgs args) {
+				wi::renderer::DrawShadowmaps(visibility_main, cmd, receivers_in_view);
 			});
 		}
 
@@ -2575,6 +2576,22 @@ namespace wi
 		}
 	}
 
+	bool RenderPath3D::AreShadowReceiversInView() const
+	{
+		// Each of these reads the directional light's shadow map at places outside the main camera's view, or reads the last frame's map:
+		const wi::scene::WeatherComponent& weather = scene->weather;
+		return
+			!camera->IsOrtho() && // its view is no cone
+			!getRaytracedReflectionEnabled() &&
+			!getRaytracedDiffuseEnabled() &&
+			!wi::renderer::GetVXGIEnabled() &&
+			!(getReflectionsEnabled() && visibility_main.IsRequestedPlanarReflections()) &&
+			!(weather.IsRealisticSky() && weather.IsRealisticSkyReceiveShadow()) &&
+			!(weather.IsVolumetricClouds() && weather.IsVolumetricCloudsReceiveShadow()) &&
+			scene->probes.GetCount() == 0 &&
+			scene->cameras.GetCount() == 0
+			;
+	}
 	void RenderPath3D::RenderCameraComponents(wi::jobsystem::context& ctx) const
 	{
 		// Render-to-texture camera components:

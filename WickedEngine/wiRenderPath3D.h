@@ -98,6 +98,8 @@ namespace wi
 		mutable bool first_frame = true;
 		mutable bool prerender_happened = false;
 
+		// Whether everything that reads the directional light's shadow map this frame lies in the main camera's view (see DrawShadowmaps)
+		bool AreShadowReceiversInView() const;
 		void RenderCameraComponents(wi::jobsystem::context& ctx) const;
 
 	public:

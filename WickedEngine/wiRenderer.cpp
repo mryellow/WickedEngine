@@ -3,6 +3,7 @@
 #include "wiEmittedParticle.h"
 #include "wiSprite.h"
 #include "wiScene.h"
+#include "wiShadowCasters.h"
 #include "wiHelper.h"
 #include "wiTextureHelper.h"
 #include "wiEnums.h"
@@ -4041,7 +4042,7 @@ void UpdateVisibility(Visibility& vis)
 				// Rain blocker:
 				wi::rectpacker::Rect rect = {};
 				rect.id = -1;
-				rect.w = rect.h = 128;
+				rect.w = rect.h = wi::shadowcasters::rain_blocker_packed_size;
 				vis.shadow_packer.add_rect(rect);
 			}
 			for (uint32_t lightIndex : vis.visibleLights)
@@ -4119,7 +4120,7 @@ void UpdateVisibility(Visibility& vis)
 							// Rain blocker:
 							if (rect.was_packed)
 							{
-								vis.rain_blocker_shadow_rect = rect;
+								vis.rain_blocker_shadow_rect = wi::shadowcasters::RainBlockerRect(rect);
 							}
 							else
 							{
@@ -4323,17 +4324,11 @@ void UpdatePerFrameData(
 
 	frameCB.giboost_packed = wi::math::pack_half2(GetGIBoost(), 0);
 
+	wi::shadowcasters::UpdateRainBlockerMad(frameCB.rain_blocker_mad, frameCB.rain_blocker_mad_prev, scene.weather.rain_amount > 0, vis.rain_blocker_shadow_rect, shadowMapAtlas.desc.width, shadowMapAtlas.desc.height);
 	if (scene.weather.rain_amount > 0)
 	{
-		frameCB.rain_blocker_mad_prev = frameCB.rain_blocker_mad;
 		frameCB.rain_blocker_matrix_prev = frameCB.rain_blocker_matrix;
 		frameCB.rain_blocker_matrix_inverse_prev = frameCB.rain_blocker_matrix_inverse;
-		frameCB.rain_blocker_mad = XMFLOAT4(
-			float(vis.rain_blocker_shadow_rect.w) / float(shadowMapAtlas.desc.width),
-			float(vis.rain_blocker_shadow_rect.h) / float(shadowMapAtlas.desc.height),
-			float(vis.rain_blocker_shadow_rect.x) / float(shadowMapAtlas.desc.width),
-			float(vis.rain_blocker_shadow_rect.y) / float(shadowMapAtlas.desc.height)
-		);
 		SHCAM shcam;
 		CreateDirLightShadowCams(vis.scene->rain_blocker_dummy_light, *vis.camera, &shcam, 1, vis.rain_blocker_shadow_rect);
 		XMStoreFloat4x4(&frameCB.rain_blocker_matrix, shcam.view_projection);
@@ -6753,7 +6748,8 @@ void SetShadowPropsCube(int resolution)
 
 void DrawShadowmaps(
 	const Visibility& vis,
-	CommandList cmd
+	CommandList cmd,
+	bool receivers_in_view
 )
 {
 	if (IsWireRender() || !IsShadowsEnabled())
@@ -6786,6 +6782,8 @@ void DrawShadowmaps(
 	Viewport viewports[max_camera_count];
 	wi::graphics::Rect scissors[max_camera_count];
 	SHCAM shcams[max_camera_count];
+	Frustum receiver_frustums[max_camera_count]; // objects outside shadow nothing that reads the map (wiShadowCasters.h)
+	std::fill(std::begin(receiver_frustums), std::end(receiver_frustums), wi::shadowcasters::PassEverything());
 	uint32_t cascade_indices[max_camera_count] = {};
 	uint32_t cascade_counts[max_camera_count] = {};
 
@@ -6823,6 +6821,9 @@ void DrawShadowmaps(
 					if (distanceSq > sqr(object.draw_distance + object.radius)) // Note: here I use draw_distance instead of fadeDeistance because this doesn't account for impostor switch fade
 						continue;
 
+					const uint32_t filterMask = object.GetFilterMask();
+					const bool transparent = (filterMask & FILTER_TRANSPARENT) || (filterMask & FILTER_WATER);
+
 					// Determine which lights/frustums/cascades the object is contained in:
 					uint16_t camera_mask = 0;
 					uint8_t shadow_lod = 0xFF;
@@ -6839,14 +6840,11 @@ void DrawShadowmaps(
 							const SHCAM& shcam = shcams[view];
 							const uint32_t cascade = cascade_indices[view];
 							const uint32_t cascade_count = cascade_counts[view];
-							if ((!cbcam.IsOrtho() || cascade < (cascade_count - object.cascadeMask)) && shcam.frustum.CheckBoxFast(aabb))
+							if (!cbcam.IsOrtho() || cascade < (cascade_count - object.cascadeMask))
 							{
-								camera_mask |= 1 << view;
-								if (shadow_lod_override)
-								{
-									const uint8_t candidate_lod = (uint8_t)vis.scene->ComputeObjectLODForView(object, aabb, vis.scene->meshes[object.mesh_index], shcam.view_projection);
-									shadow_lod = std::min(shadow_lod, candidate_lod);
-								}
+								wi::shadowcasters::AddShadowView(view, shcam.frustum, receiver_frustums[view], aabb, transparent, [&]() -> uint8_t {
+									return shadow_lod_override ? (uint8_t)vis.scene->ComputeObjectLODForView(object, aabb, vis.scene->meshes[object.mesh_index], shcam.view_projection) : 0xFF;
+								}, camera_mask, shadow_lod);
 							}
 						}
 					}
@@ -6856,12 +6854,11 @@ void DrawShadowmaps(
 					RenderBatch batch;
 					batch.Create(object.mesh_index, uint32_t(i), 0, object.sort_bits, camera_mask, shadow_lod);
 
-					const uint32_t filterMask = object.GetFilterMask();
 					if (filterMask & FILTER_OPAQUE)
 					{
 						renderQueue.add(batch);
 					}
-					if ((filterMask & FILTER_TRANSPARENT) || (filterMask & FILTER_WATER))
+					if (transparent)
 					{
 						renderQueue_transparent.add(batch);
 					}
@@ -6967,6 +6964,7 @@ void DrawShadowmaps(
 		// New view count batch is started after flushing current:
 		view_count = 0;
 		light_group_count = 0;
+		std::fill(std::begin(receiver_frustums), std::end(receiver_frustums), wi::shadowcasters::PassEverything());
 
 		device->EventEnd(cmd);
 	};
@@ -7035,6 +7033,11 @@ void DrawShadowmaps(
 				wi::graphics::Rect& scissor = scissors[output_index];
 				cascade_indices[output_index] = cascade;
 				cascade_counts[output_index] = cascade_count;
+				if (receivers_in_view)
+				{
+					const float texel_size = wi::shadowcasters::CascadeTexelSize(shcam.projection, shadow_rect.w);
+					receiver_frustums[output_index] = wi::shadowcasters::CreateSweptView(*vis.camera, shcam.view, wi::shadowcasters::SweptViewMargin(texel_size, light.radius));
+				}
 
 				cbcam.position = vis.camera->Eye;
 				cbcam.internal_resolution = uint2(shadow_rect.w, shadow_rect.h);
