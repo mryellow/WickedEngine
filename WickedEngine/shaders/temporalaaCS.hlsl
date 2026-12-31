@@ -48,6 +48,7 @@ void main(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uint3
 	half3 neighborhoodMax = -10000;
 	half3 current;
 	float bestDepth = 1;
+	float farthestDepth = 0;
 	const int2 pixel_local = TILE_BORDER + GTid.xy;
 
 	// Search for best velocity and compute color clamping range in 3x3 neighborhood:
@@ -72,6 +73,7 @@ void main(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uint3
 			bestDepth = depth;
 			bestOffset = offset;
 		}
+		farthestDepth = max(farthestDepth, depth);
 	}
 	const float2 velocity = texture_velocity[DTid.xy + bestOffset].xy;
 
@@ -93,7 +95,16 @@ void main(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uint3
 	half3 history = input_history.SampleLevel(sampler_linear_clamp, prevUV, 0).rgb;
 
 	// simple correction of image signal incoherency (eg. moving shadows or lighting changes):
-	history.rgb = clamp(history.rgb, neighborhoodMin, neighborhoodMax);
+	//	WEBridge (mygame docs/124 §9): not where the pixel stands still and its history is of a surface the neighborhood still shows. A detail
+	//	thinner than a pixel is in some of the jittered frames and not in others, so this frame's range would throw its history away and it
+	//	would flicker. There a change of light comes in by the blend factor alone, over some 20 frames.
+	const bool still = max(abs(velocity.x) * GetCamera().internal_resolution.x, abs(velocity.y) * GetCamera().internal_resolution.y) < 0.05;
+	const float history_lineardepth = depth_history * GetCamera().z_far_rcp;
+	const bool same_surface = history_lineardepth > bestDepth * 0.99 && history_lineardepth < farthestDepth * 1.01;
+	if (!(still && same_surface))
+	{
+		history.rgb = clamp(history.rgb, neighborhoodMin, neighborhoodMax);
+	}
 
 	// the linear filtering can cause blurry image, try to account for that:
 	half subpixelCorrection = frac(max(abs(velocity.x) * GetCamera().internal_resolution.x, abs(velocity.y) * GetCamera().internal_resolution.y)) * 0.5;
