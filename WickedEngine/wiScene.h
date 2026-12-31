@@ -140,6 +140,9 @@ namespace wi::scene
 		wi::graphics::GPUBuffer geometryBuffer[wi::graphics::GraphicsDevice::GetBufferCount()];
 		std::atomic<uint32_t> geometryAllocator{ 0 };
 
+		// WEBridge (mygame docs/11032): the 256 colors that box subsets index, a typed buffer. The application's to make
+		wi::graphics::GPUBuffer box_colors;
+
 		// Materials for bindless visibility indexing:
 		wi::graphics::GPUBuffer materialUploadBuffer[wi::graphics::GraphicsDevice::GetBufferCount()];
 		ShaderMaterial* materialArrayMapped = nullptr;

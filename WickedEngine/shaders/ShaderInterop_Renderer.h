@@ -528,6 +528,7 @@ enum SHADERMESH_FLAGS
 	SHADERMESH_FLAG_DOUBLE_SIDED = 1 << 0,
 	SHADERMESH_FLAG_HAIRPARTICLE = 1 << 1,
 	SHADERMESH_FLAG_EMITTEDPARTICLE = 1 << 2,
+	SHADERMESH_FLAG_BOXES = 1 << 3, // the subset is boxes of cells (boxHF.hlsli)
 };
 
 // This is equivalent to a Mesh + MeshSubset
@@ -564,8 +565,12 @@ struct alignas(32) ShaderGeometry
 
 	int ib_reorder;
 	int vb_lod; // optional cluster LOD hierarchy, ShaderClusterLOD per cluster (raw buffer)
-	int padding1;
-	int padding2;
+	int box_words; // SHADERMESH_FLAG_BOXES: one 32-bit word a box. Of the other slots such a subset has only vb_col, the scene's 256 box colors
+	int box_bytes; // SHADERMESH_FLAG_BOXES: one byte a cell, the index of its color
+
+	// SHADERMESH_FLAG_BOXES: a box subset has no UVs, and their range holds the size of a cell and the cells a side
+	inline float GetBoxCellSize() { return uv_range_min.x; }
+	inline float GetBoxWidth() { return uv_range_min.y; }
 
 	inline void init()
 	{
@@ -597,8 +602,8 @@ struct alignas(32) ShaderGeometry
 		indexOffset = 0;
 		indexCount = 0;
 
-		padding1 = 0;
-		padding2 = 0;
+		box_words = -1;
+		box_bytes = -1;
 	}
 	static ShaderGeometry get_null()
 	{
@@ -1356,6 +1361,7 @@ enum SHADERCAMERA_OPTIONS
 	SHADERCAMERA_OPTION_USE_SHADOW_MASK = 1 << 0,
 	SHADERCAMERA_OPTION_ORTHO = 1 << 1,
 	SHADERCAMERA_OPTION_DEDICATED_SHADOW_LODBIAS = 1 << 2,
+	SHADERCAMERA_OPTION_SHADOWMAP = 1 << 3, // a light's shadow map
 };
 
 struct alignas(16) ShaderCamera
@@ -1363,7 +1369,7 @@ struct alignas(16) ShaderCamera
 	float4x4	view_projection;
 
 	float3		position;
-	float		padding0;
+	float		box_shadow_push; // the sun's shadow maps: how far boxes are moved from the light at most, on each axis (boxHF.hlsli)
 
 	float4		clip_plane;
 	float4		reflection_plane; // not clip plane (not reversed when camera is under), but the original plane
@@ -1525,7 +1531,7 @@ struct alignas(16) ShaderCamera
 
 		options = 0;
 
-		padding0 = 0;
+		box_shadow_push = 0;
 		padding1 = 0;
 	}
 

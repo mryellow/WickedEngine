@@ -277,6 +277,7 @@ namespace wi::renderer
 		DRAWSCENE_FOREGROUND_ONLY = 1 << 8, // only include objects that are tagged as foreground
 		DRAWSCENE_MAINCAMERA = 1 << 9, // If this is active, then ObjectComponent with SetNotVisibleInMainCamera(true) won't be drawn
 		DRAWSCENE_WIREFRAME_OVERLAY = 1 << 10, // draw wireframe overlay
+		DRAWSCENE_LAMP_SHADOW = 1 << 11, // the shadow maps of point, spot and rectangle lights
 	};
 
 	// Draw the world from a camera. You must call BindCameraCB() at least once in this command list prior to this

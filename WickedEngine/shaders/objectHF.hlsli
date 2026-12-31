@@ -46,6 +46,7 @@
 #include "ShaderInterop_SurfelGI.h"
 #include "ShaderInterop_DDGI.h"
 #include "shadingHF.hlsli"
+#include "boxHF.hlsli"
 
 // DEFINITIONS
 //////////////////
@@ -140,9 +141,13 @@ struct VertexInput
 	uint GetPrimitiveID()
 	{
 		// For prepass the meshopt_generateProvokingIndexBuffer is used to emulate SV_PrimitiveID via provoking vertex
+		return GetPrimitiveID(vertexID - GetMesh().indexOffset / 3);
+	}
+	uint GetPrimitiveID(uint primitiveIndex)
+	{
 		PrimitiveID prim;
 		prim.init();
-		prim.primitiveIndex = vertexID - GetMesh().indexOffset / 3;
+		prim.primitiveIndex = primitiveIndex;
 		prim.instanceIndex = GetInstancePointer().GetInstanceIndex();
 		prim.subsetIndex = push.geometryIndex - GetInstance().geometryOffset;
 		return prim.pack(GetInstance(), GetMesh());
@@ -261,8 +266,11 @@ struct VertexSurface
 
 	inline void create(in ShaderMaterial material, in VertexInput input)
 	{
+		create(material, input, input.GetPositionWind());
+	}
+	inline void create(in ShaderMaterial material, in VertexInput input, in float4 pos_wind)
+	{
 		ShaderMeshInstance inst = input.GetInstance();
-		float4 pos_wind = input.GetPositionWind();
 		position = float4(pos_wind.xyz, 1);
 		color = half4(material.GetBaseColor() * inst.GetColor());
 
@@ -353,6 +361,9 @@ struct PixelInput
 //	both tessellation and pixel shaders can not be put after NORMAL!
 #ifdef OBJECTSHADER_USE_NORMAL
 	float3 nor : NORMAL;
+#ifndef OBJECTSHADER_COMPILE_MS
+	uint box : BOX; // box_pack_surface(), or 0 where the subset is not boxes
+#endif // OBJECTSHADER_COMPILE_MS
 #endif // OBJECTSHADER_USE_NORMAL
 
 // Reminder: SV_ClipDistance0 is not required in pixel shader, so it can be stripped out even though it is still used by rasterizer
@@ -427,18 +438,32 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 {
 	ShaderMaterial material = GetMaterial();
 
-	VertexSurface surface;
-	surface.create(material, input);
-
-	PixelInput Out;
-	
-	Out.pos = surface.position;
-
 #ifdef OBJECTSHADER_USE_CAMERAINDEX
 	ShaderCamera camera = GetCameraIndexed(input.GetInstancePointer().GetCameraIndex());
 #else
 	ShaderCamera camera = GetCamera();
 #endif // OBJECTSHADER_USE_CAMERAINDEX
+
+	VertexSurface surface;
+
+#ifndef OBJECTSHADER_COMPILE_MS // a mesh with boxes has no clusters
+	const bool is_box = GetMesh().flags & SHADERMESH_FLAG_BOXES;
+	BoxVertex box = (BoxVertex)0;
+	[branch]
+	if (is_box)
+	{
+		box = box_vertex(GetMesh(), input.GetInstance(), camera, input.vertexID);
+		surface.create(material, input, float4(box.position, 0));
+	}
+	else
+#endif // OBJECTSHADER_COMPILE_MS
+	{
+		surface.create(material, input);
+	}
+
+	PixelInput Out;
+	
+	Out.pos = surface.position;
 
 #ifndef OBJECTSHADER_USE_NOCAMERA
 	Out.pos = mul(camera.view_projection, Out.pos);
@@ -478,9 +503,13 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 #if defined(OBJECTSHADER_USE_INSTANCEINDEX) || defined(OBJECTSHADER_USE_DITHERING) || defined(OBJECTSHADER_USE_CAMERAINDEX)
 	Out.poi = input.GetInstancePointer().data;
 #endif // OBJECTSHADER_USE_INSTANCEINDEX || OBJECTSHADER_USE_DITHERING || OBJECTSHADER_USE_CAMERAINDEX
+
+#ifdef OBJECTSHADER_USE_NORMAL
+	Out.box = box.surfaceID;
+#endif // OBJECTSHADER_USE_NORMAL
 	
 #if defined(PREPASS) && defined(OBJECTSHADER_USE_PROVOKING_INDEX_BUFFER)
-	Out.primitiveID = input.GetPrimitiveID();
+	Out.primitiveID = is_box ? input.GetPrimitiveID(box.triangleID) : input.GetPrimitiveID();
 #endif // defined(PREPASS) && defined(OBJECTSHADER_USE_PROVOKING_INDEX_BUFFER)
 
 #if !defined(OBJECTSHADER_COMPILE_PS)
@@ -591,6 +620,18 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 	{
 		input.nor = -input.nor;
 	}
+#ifdef OBJECTSHADER_USE_INSTANCEINDEX
+	[branch]
+	if (input.box != 0)
+	{
+		// The winding of a drawn box depends on the eye, so its normal is its face's own and is not flipped:
+		ShaderGeometry geometry = GetMesh();
+		const uint box_word = box_load_word(geometry, input.box & 0xFFFF);
+		uint box_face = (input.box >> 16u) & 7u;
+		surface.baseColor *= box_surface(geometry, meshinstance, box_word, surface.P, surface.V, box_face);
+		input.nor = box_face_normal(meshinstance, box_face);
+	}
+#endif // OBJECTSHADER_USE_INSTANCEINDEX
 #endif // !defined(PREPASS) && !defined(DEPTHONLY)
 	surface.N = normalize(input.nor);
 	surface.facenormal = surface.N;

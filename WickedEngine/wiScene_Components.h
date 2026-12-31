@@ -700,10 +700,24 @@ namespace wi::scene
 			// Non-serialized attributes:
 			uint32_t materialIndex = 0;
 			uint32_t flags = 0;
+			uint32_t boxCount = 0; // not 0: the subset is this many boxes (Boxes below) and has no index
 
 			constexpr bool IsDoubleSided() const { return flags & MESH_SUBSET_DOUBLESIDED; }
 		};
 		wi::vector<MeshSubset> subsets;
+
+		// WEBridge (mygame docs/11032): the boxes of the mesh's one box subset (shaders/boxHF.hlsli has the words' form), not serialized.
+		//	CreateRenderData uploads the words and the bytes, which can be freed after it. Such a mesh has no LODs, no quantized
+		//	positions and no clusters, its object is only moved, and it is drawn in the colors of Scene::box_colors
+		struct Boxes
+		{
+			wi::vector<uint32_t> words;
+			wi::vector<uint8_t> bytes; // the color's index of each cell, x + y * width + z * width * width; then the six boundaries', if any box is flat
+			float cell_size = 0;
+			uint32_t width = 0; // cells a side
+			wi::primitive::AABB aabb; // of the boxes as they are drawn
+		};
+		Boxes boxes;
 
 		wi::ecs::Entity armatureID = wi::ecs::INVALID_ENTITY;
 
@@ -759,6 +773,8 @@ namespace wi::scene
 		BufferView vb_clu;
 		BufferView vb_bou;
 		BufferView vb_lod;
+		BufferView box_words;
+		BufferView box_bytes;
 		BufferView so_pos;
 		BufferView so_nor;
 		BufferView so_tan;

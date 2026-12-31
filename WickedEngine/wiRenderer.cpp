@@ -2247,8 +2247,45 @@ int IsPipelineCreationActive()
 	ret += object_pso_job_ctx.counter.load();
 	return ret;
 }
+// The index buffer of every box subset (shaders/boxHF.hlsli): 8 * box + corner, for the three faces toward the eye and then for all
+//	six. The capacity is what a mesh of 32 cells a side can hold: a box a cell, and one a cell of each of its six boundaries.
+static constexpr uint32_t BOX_INDEX_CAPACITY = 32 * 32 * 32 + 6 * 32 * 32;
+static constexpr uint32_t BOX_ALL_INDICES[] = {
+	6,2,0, 6,0,4, 5,4,0, 5,0,1, 3,1,0, 3,0,2,
+	7,3,1, 7,1,5, 7,6,2, 7,2,3, 7,5,4, 7,4,6,
+};
+static constexpr uint32_t BOX_ALL_INDEX_COUNT = arraysize(BOX_ALL_INDICES);
+static constexpr uint32_t BOX_NEAR_INDEX_COUNT = BOX_ALL_INDEX_COUNT / 2;
+GPUBuffer boxIndexBuffer;
+
+void LoadBoxIndexBuffer()
+{
+	GPUBufferDesc bd;
+	bd.usage = Usage::DEFAULT;
+	bd.bind_flags = BindFlag::INDEX_BUFFER;
+	bd.size = uint64_t(BOX_INDEX_CAPACITY) * (BOX_NEAR_INDEX_COUNT + BOX_ALL_INDEX_COUNT) * sizeof(uint32_t);
+	auto fill = [](void* dest) {
+		uint32_t* index = (uint32_t*)dest;
+		for (uint32_t count : { BOX_NEAR_INDEX_COUNT, BOX_ALL_INDEX_COUNT })
+		{
+			for (uint32_t box = 0; box < BOX_INDEX_CAPACITY; ++box)
+			{
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					*index++ = box * 8 + BOX_ALL_INDICES[i];
+				}
+			}
+		}
+	};
+	bool success = device->CreateBuffer2(&bd, fill, &boxIndexBuffer);
+	assert(success);
+	device->SetName(&boxIndexBuffer, "boxIndexBuffer");
+}
+
 void LoadBuffers()
 {
+	LoadBoxIndexBuffer();
+
 	GPUBufferDesc bd;
 	bd.usage = Usage::DEFAULT;
 	bd.size = sizeof(FrameCB);
@@ -3170,6 +3207,7 @@ void RenderMeshes(
 	const bool wireframe_overlay = flags & DRAWSCENE_WIREFRAME_OVERLAY;
 	const bool wireframe = wireframe_overlay || (IsWireRender() && GetWireframeMode() != WIREFRAME_OVERLAY);
 	const bool shadowRendering = renderPass == RENDERPASS_SHADOW;
+	const bool lamp_shadow = flags & DRAWSCENE_LAMP_SHADOW;
 	const bool stencil_usage = renderPass == RENDERPASS_PREPASS || (renderPass == RENDERPASS_MAIN && (flags & DRAWSCENE_TRANSPARENT));
 	const bool mesh_shader = IsMeshShaderAllowed() && (renderPass == RENDERPASS_PREPASS || renderPass == RENDERPASS_PREPASS_DEPTHONLY || renderPass == RENDERPASS_MAIN || renderPass == RENDERPASS_SHADOW || renderPass == RENDERPASS_RAINBLOCKER);
 	const bool shading_rate_usage = (renderPass == RENDERPASS_MAIN || renderPass == RENDERPASS_ENVMAPCAPTURE) && device->CheckCapability(GraphicsDeviceCapability::VARIABLE_RATE_SHADING);
@@ -3238,8 +3276,11 @@ void RenderMeshes(
 		for (uint32_t subsetIndex = first_subset; subsetIndex < last_subset; ++subsetIndex)
 		{
 			const MeshComponent::MeshSubset& subset = mesh.subsets[subsetIndex];
-			if (subset.indexCount == 0 || subset.materialIndex >= vis.scene->materials.GetCount())
+			const bool boxes = subset.boxCount > 0;
+			if ((subset.indexCount == 0 && !boxes) || subset.materialIndex >= vis.scene->materials.GetCount())
 				continue;
+			if (boxes && renderPass == RENDERPASS_VOXELIZE)
+				continue; // boxes are not voxelized
 			const MaterialComponent& material = vis.scene->materials[subset.materialIndex];
 
 			if (skip_planareflection_objects && material.HasPlanarReflection())
@@ -3287,7 +3328,7 @@ void RenderMeshes(
 					{
 					case RENDERPASS_MAIN:
 					{
-						const bool doublesided = mesh.IsDoubleSided() || material.IsDoubleSided();
+						const bool doublesided = mesh.IsDoubleSided() || material.IsDoubleSided() || boxes;
 						if (meshShaderRequested)
 						{
 							pso = doublesided ? &PSO_object_wire_mesh_shader_doublesided : &PSO_object_wire_mesh_shader;
@@ -3325,7 +3366,7 @@ void RenderMeshes(
 						variant.bits.shadertype = material.shaderType;
 					}
 					variant.bits.blendmode = material.GetBlendMode();
-					variant.bits.cullmode = (mesh.IsDoubleSided() || material.IsDoubleSided() || (shadowRendering && mesh.IsDoubleSidedShadow())) ? (uint32_t)CullMode::NONE : (uint32_t)CullMode::BACK;
+					variant.bits.cullmode = (mesh.IsDoubleSided() || material.IsDoubleSided() || (shadowRendering && mesh.IsDoubleSidedShadow()) || boxes) ? (uint32_t)CullMode::NONE : (uint32_t)CullMode::BACK;
 					variant.bits.tessellation = tessellatorRequested;
 					variant.bits.alphatest = alphatestRequested;
 					variant.bits.sample_count = renderpass_info.sample_count;
@@ -3359,8 +3400,9 @@ void RenderMeshes(
 			}
 
 			// Note: the mesh.generalBuffer can be either a standalone allocated buffer, or a suballocated one (to reduce index buffer switching)
-			const GPUBuffer* ib = mesh.generalBufferOffsetAllocation.IsValid() ? &mesh.generalBufferOffsetAllocationAlias : &mesh.generalBuffer;
-			const IndexBufferFormat ibformat = provokingIBRequired ? mesh.GetProvokingIndexFormat() : mesh.GetIndexFormat();
+			//	Boxes are all drawn with the one index buffer of boxes
+			const GPUBuffer* ib = boxes ? &boxIndexBuffer : (mesh.generalBufferOffsetAllocation.IsValid() ? &mesh.generalBufferOffsetAllocationAlias : &mesh.generalBuffer);
+			const IndexBufferFormat ibformat = boxes ? IndexBufferFormat::UINT32 : (provokingIBRequired ? mesh.GetProvokingIndexFormat() : mesh.GetIndexFormat());
 			const void* ibinternal = ib->internal_state.get();
 
 			if (!meshShaderPSO && (prev_ib_internal != ibinternal || prev_ibformat != ibformat))
@@ -3388,7 +3430,15 @@ void RenderMeshes(
 			const size_t ib_stride = provokingIBRequired ? mesh.GetProvokingIndexStride() : mesh.GetIndexStride();
 
 			uint32_t indexOffset = 0;
-			if (mesh.generalBufferOffsetAllocation.IsValid())
+			uint32_t indexCount = subset.indexCount;
+			if (boxes)
+			{
+				// Three faces toward the eye, or all six for a lamp, which can stand inside a box:
+				assert(subset.boxCount <= BOX_INDEX_CAPACITY);
+				indexOffset = lamp_shadow ? BOX_INDEX_CAPACITY * BOX_NEAR_INDEX_COUNT : 0;
+				indexCount = subset.boxCount * (lamp_shadow ? BOX_ALL_INDEX_COUNT : BOX_NEAR_INDEX_COUNT);
+			}
+			else if (mesh.generalBufferOffsetAllocation.IsValid())
 			{
 				// In case the mesh general buffer is suballocated, the indexOffset is calculated relative to the beginning of the aliased buffer block:
 				indexOffset = uint32_t(((uint64_t)mesh.generalBufferOffsetAllocation.byte_offset + ibv.offset) / ib_stride) + subset.indexOffset;
@@ -3409,7 +3459,7 @@ void RenderMeshes(
 				}
 				else
 				{
-					device->DrawIndexedInstanced(subset.indexCount, instancedBatch.instanceCount, indexOffset, 0, 0, cmd);
+					device->DrawIndexedInstanced(indexCount, instancedBatch.instanceCount, indexOffset, 0, 0, cmd);
 				}
 			}
 
@@ -3421,7 +3471,7 @@ void RenderMeshes(
 			}
 			else
 			{
-				device->DrawIndexedInstanced(subset.indexCount, instancedBatch.instanceCount, indexOffset, 0, 0, cmd);
+				device->DrawIndexedInstanced(indexCount, instancedBatch.instanceCount, indexOffset, 0, 0, cmd);
 			}
 
 		}
@@ -6806,10 +6856,18 @@ void DrawShadowmaps(
 
 	uint32_t view_count = 0;
 	uint32_t light_group_count = 0;
+	bool lamp_batch = false; // a batch is of the sun's kind or of lamps, never of both: boxes draw more of their faces for a lamp
 
 	auto flush_shadows = [&] {
 		if (view_count == 0)
 			return;
+
+		for (uint32_t view = 0; view < view_count; ++view)
+		{
+			assert(cb.cameras[view].IsOrtho() != lamp_batch);
+			cb.cameras[view].options |= SHADERCAMERA_OPTION_SHADOWMAP;
+		}
+		const uint32_t shadow_flags = lamp_batch ? DRAWSCENE_LAMP_SHADOW : 0;
 
 		device->EventBegin("Shadowmap batch", cmd);
 
@@ -6881,8 +6939,8 @@ void DrawShadowmaps(
 		{
 			renderQueue.sort_opaque();
 			renderQueue_transparent.sort_transparent();
-			RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, 0, view_count);
-			RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, 0, view_count);
+			RenderMeshes(vis, renderQueue, RENDERPASS_SHADOW, FILTER_OPAQUE, cmd, shadow_flags, view_count);
+			RenderMeshes(vis, renderQueue_transparent, RENDERPASS_SHADOW, FILTER_TRANSPARENT | FILTER_WATER, cmd, shadow_flags, view_count);
 		}
 
 		if (!vis.visibleHairs.empty())
@@ -7007,6 +7065,13 @@ void DrawShadowmaps(
 			continue;
 		const wi::rectpacker::Rect& shadow_rect = vis.visibleLightShadowRects[lightIndex];
 
+		const bool lamp = light.GetType() != LightComponent::DIRECTIONAL;
+		if (lamp != lamp_batch)
+		{
+			flush_shadows();
+			lamp_batch = lamp;
+		}
+
 		switch (light.GetType())
 		{
 		case LightComponent::DIRECTIONAL:
@@ -7040,13 +7105,14 @@ void DrawShadowmaps(
 				wi::graphics::Rect& scissor = scissors[output_index];
 				cascade_indices[output_index] = cascade;
 				cascade_counts[output_index] = cascade_count;
+				const float texel_size = wi::shadowcasters::CascadeTexelSize(shcam.projection, shadow_rect.w);
 				if (receivers_in_view)
 				{
-					const float texel_size = wi::shadowcasters::CascadeTexelSize(shcam.projection, shadow_rect.w);
 					receiver_frustums[output_index] = wi::shadowcasters::CreateSweptView(*vis.camera, shcam.view, wi::shadowcasters::SweptViewMargin(texel_size, light.radius));
 				}
 
 				cbcam.position = vis.camera->Eye;
+				cbcam.box_shadow_push = -rasterizers[RSTYPE_SHADOW].slope_scaled_depth_bias * texel_size;
 				cbcam.internal_resolution = uint2(shadow_rect.w, shadow_rect.h);
 				cbcam.internal_resolution_rcp = float2(1.0f / shadow_rect.w, 1.0f / shadow_rect.h);
 				XMStoreFloat4x4(&cbcam.view, shcam.view);
@@ -7219,7 +7285,9 @@ void DrawShadowmaps(
 		{
 			device->EventBegin("Rain Blocker", cmd);
 			const uint cascade = 0;
+			XMStoreFloat4x4(&cb.cameras[cascade].view, shcam.view);
 			XMStoreFloat4x4(&cb.cameras[cascade].view_projection, shcam.view_projection);
+			cb.cameras[cascade].options = SHADERCAMERA_OPTION_ORTHO;
 			for (int i = 0; i < arraysize(cb.cameras[cascade].frustum.planes); ++i)
 			{
 				cb.cameras[cascade].frustum.planes[i] = shcam.frustum.planes[i];

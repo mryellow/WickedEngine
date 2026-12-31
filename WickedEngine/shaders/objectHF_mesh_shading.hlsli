@@ -219,6 +219,10 @@ struct PrimitiveAttributes
 	uint primitiveID : PRIMITIVEID;
 #endif // defined(OBJECTSHADER_LAYOUT_PREPASS) || defined(OBJECTSHADER_LAYOUT_PREPASS_TEX)
 
+#ifdef OBJECTSHADER_USE_NORMAL
+	uint box : BOX;
+#endif // OBJECTSHADER_USE_NORMAL
+
 #ifdef OBJECTSHADER_USE_RENDERTARGETARRAYINDEX
 	uint RTIndex : SV_RenderTargetArrayIndex;
 #endif // OBJECTSHADER_USE_RENDERTARGETARRAYINDEX
@@ -299,6 +303,10 @@ void main(
 		primitives[ti].primitiveID = prim.pack(inst, geometry);
 #endif // defined(OBJECTSHADER_LAYOUT_PREPASS) || defined(OBJECTSHADER_LAYOUT_PREPASS_TEX)
 		
+#ifdef OBJECTSHADER_USE_NORMAL
+		primitives[ti].box = 0; // a mesh with boxes has no clusters
+#endif // OBJECTSHADER_USE_NORMAL
+
 #ifdef OBJECTSHADER_USE_RENDERTARGETARRAYINDEX
 		primitives[ti].RTIndex = frustum_index;
 #endif // OBJECTSHADER_USE_RENDERTARGETARRAYINDEX

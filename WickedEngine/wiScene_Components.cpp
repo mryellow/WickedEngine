@@ -550,6 +550,8 @@ namespace wi::scene
 		vb_clu = {};
 		vb_bou = {};
 		vb_lod = {};
+		box_words = {};
+		box_bytes = {};
 		so_pos = {};
 		so_nor = {};
 		so_tan = {};
@@ -599,7 +601,14 @@ namespace wi::scene
 		//	SV_PrimitiveID needs geometry shader emulation on some platforms (on PC is can happen automatically by driver), but with this that can be avoided.
 		wi::vector<unsigned int> provoke(indices.size()); // mesh needs to be drawn with this as index buffer when SV_PrimitiveID is required
 		wi::vector<unsigned int> reorder(vertex_positions.size() + indices.size() / 3); // This can be used as vertexID lookup from current index
-		reorder.resize(meshopt_generateProvokingIndexBuffer(&provoke[0], &reorder[0], &indices[0], indices.size(), vertex_positions.size()));
+		const bool has_boxes = !boxes.words.empty();
+		assert(!has_boxes || IsQuantizedPositionsDisabled());
+		const bool has_vertices = !indices.empty(); // a mesh with boxes can be without
+		assert(has_vertices || has_boxes);
+		if (has_vertices)
+		{
+			reorder.resize(meshopt_generateProvokingIndexBuffer(&provoke[0], &reorder[0], &indices[0], indices.size(), vertex_positions.size()));
+		}
 
 		const size_t uv_count = std::max(vertex_uvset_0.size(), vertex_uvset_1.size());
 
@@ -611,6 +620,11 @@ namespace wi::scene
 			const XMFLOAT3& pos = vertex_positions[i];
 			_min = wi::math::Min(_min, pos);
 			_max = wi::math::Max(_max, pos);
+		}
+		if (has_boxes)
+		{
+			_min = wi::math::Min(_min, boxes.aabb._min);
+			_max = wi::math::Max(_max, boxes.aabb._max);
 		}
 		aabb = AABB(_min, _max);
 
@@ -733,7 +747,9 @@ namespace wi::scene
 			align(uint64_t(vertex_atlas.size() * sizeof(Vertex_TEX)), alignment) +
 			align(uint64_t(vertex_colors.size() * sizeof(Vertex_COL)), alignment) +
 			align(uint64_t(vertex_boneindices.size() * sizeof(Vertex_BON)), alignment) +
-			align(uint64_t(vertex_boneindices2.size() * sizeof(Vertex_BON)), alignment)
+			align(uint64_t(vertex_boneindices2.size() * sizeof(Vertex_BON)), alignment) +
+			align(uint64_t(boxes.words.size() * sizeof(uint32_t)), alignment) +
+			align(uint64_t(boxes.bytes.size()), alignment)
 			;
 
 		constexpr Format morph_format = Format::R16G16B16A16_FLOAT;
@@ -755,7 +771,7 @@ namespace wi::scene
 		wi::vector<ShaderClusterLOD> cluster_lods;
 		cluster_ranges.clear();
 
-		if (wi::renderer::IsMeshShaderAllowed())
+		if (wi::renderer::IsMeshShaderAllowed() && !has_boxes)
 		{
 			const size_t max_vertices = MESHLET_VERTEX_COUNT;
 			const size_t max_triangles = MESHLET_TRIANGLE_COUNT;
@@ -1365,6 +1381,17 @@ namespace wi::scene
 				std::memcpy(buffer_data + buffer_offset, cluster_lods.data(), vb_lod.size);
 				buffer_offset += align(vb_lod.size, alignment);
 			}
+			if (has_boxes)
+			{
+				box_words.offset = buffer_offset;
+				box_words.size = boxes.words.size() * sizeof(uint32_t);
+				std::memcpy(buffer_data + buffer_offset, boxes.words.data(), box_words.size);
+				buffer_offset += align(box_words.size, alignment);
+				box_bytes.offset = buffer_offset;
+				box_bytes.size = boxes.bytes.size();
+				std::memcpy(buffer_data + buffer_offset, boxes.bytes.data(), box_bytes.size);
+				buffer_offset += align(box_bytes.size, alignment);
+			}
 		};
 
 		// The suballocation strategy is used to have all mesh buffers reside in a global buffer
@@ -1386,6 +1413,18 @@ namespace wi::scene
 			assert(success);
 			device->SetName(&generalBuffer, "MeshComponent::generalBuffer");
 		}
+
+		if (has_boxes)
+		{
+			constexpr Format words_format = Format::R32_UINT;
+			constexpr Format bytes_format = Format::R8_UINT;
+			box_words.subresource_srv = device->CreateSubresource(&generalBuffer, SubresourceType::SRV, box_words.offset, box_words.size, &words_format);
+			box_words.descriptor_srv = device->GetDescriptorIndex(&generalBuffer, SubresourceType::SRV, box_words.subresource_srv);
+			box_bytes.subresource_srv = device->CreateSubresource(&generalBuffer, SubresourceType::SRV, box_bytes.offset, box_bytes.size, &bytes_format);
+			box_bytes.descriptor_srv = device->GetDescriptorIndex(&generalBuffer, SubresourceType::SRV, box_bytes.subresource_srv);
+		}
+		if (!has_vertices)
+			return;
 
 		const Format ib_format = GetIndexFormat() == IndexBufferFormat::UINT32 ? Format::R32_UINT : Format::R16_UINT;
 

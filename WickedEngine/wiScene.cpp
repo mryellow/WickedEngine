@@ -4214,12 +4214,25 @@ namespace wi::scene
 					else
 					{
 						subsetGeometry.meshletOffset = mesh.meshletCount;
-						subsetGeometry.meshletCount = triangle_count_to_meshlet_count(subset.indexCount / 3u);
+						subsetGeometry.meshletCount = triangle_count_to_meshlet_count(subset.boxCount > 0 ? 12u * subset.boxCount : subset.indexCount / 3u);
 					}
 					mesh.meshletCount += subsetGeometry.meshletCount;
 					if (material != nullptr && material->IsDoubleSided())
 					{
 						subsetGeometry.flags |= SHADERMESH_FLAG_DOUBLE_SIDED;
+					}
+					if (subset.boxCount > 0)
+					{
+						// Boxes have none of the mesh's vertex streams, which are the other subsets':
+						subsetGeometry.flags |= SHADERMESH_FLAG_BOXES;
+						subsetGeometry.ib = subsetGeometry.ib_reorder = -1;
+						subsetGeometry.vb_pos_wind = subsetGeometry.vb_nor = subsetGeometry.vb_tan = -1;
+						subsetGeometry.vb_uvs = subsetGeometry.vb_atl = subsetGeometry.vb_pre = -1;
+						subsetGeometry.vb_col = wi::graphics::GetDevice()->GetDescriptorIndex(&box_colors, SubresourceType::SRV);
+						subsetGeometry.box_words = mesh.box_words.descriptor_srv;
+						subsetGeometry.box_bytes = mesh.box_bytes.descriptor_srv;
+						subsetGeometry.uv_range_min = XMFLOAT2(mesh.boxes.cell_size, (float)mesh.boxes.width);
+						assert(subsetGeometry.vb_col >= 0 && subsetGeometry.box_words >= 0 && subsetGeometry.box_bytes >= 0);
 					}
 					std::memcpy(geometryArrayMapped + mesh.geometryOffset + subsetIndex, &subsetGeometry, sizeof(subsetGeometry));
 					subsetIndex++;

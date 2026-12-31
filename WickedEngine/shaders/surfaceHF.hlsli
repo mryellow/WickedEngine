@@ -1,6 +1,7 @@
 #ifndef WI_SURFACE_HF
 #define WI_SURFACE_HF
 #include "globals.hlsli"
+#include "boxHF.hlsli"
 
 // hard coded value for surfaces with simplified lighting:
 //	occlusion = 1
@@ -338,6 +339,8 @@ struct Surface
 	float4 data0;
 	float4 data1;
 	float4 data2;
+	uint box_word; // of a box subset
+	uint box_face;
 	float3 pre;
 
 	bool preload_internal(PrimitiveID prim)
@@ -352,7 +355,8 @@ struct Surface
 		if (geometryIndex >= GetScene().geometryCount)
 			return false;
 		geometry = load_geometry(geometryIndex);
-		if (geometry.vb_pos_wind < 0)
+		const bool is_box = geometry.flags & SHADERMESH_FLAG_BOXES;
+		if (geometry.vb_pos_wind < 0 && !is_box)
 			return false;
 
 #ifdef PRIMITIVEID_FROM_MESHLET_OPTIMIZED
@@ -368,6 +372,21 @@ struct Surface
 		create(material);
 
 		layerMask = material.layerMask & inst.layerMask;
+
+		[branch]
+		if (is_box)
+		{
+			// The numbered face's corners. The pixel can be in the face's other half, where the barycentrics are as good:
+			box_word = box_load_word(geometry, prim.primitiveIndex / BOX_TRIANGLES);
+			box_face = (prim.primitiveIndex % BOX_TRIANGLES) / 2;
+			float3 p0, p1, p2;
+			box_triangle(geometry, box_word, prim.primitiveIndex % BOX_TRIANGLES, p0, p1, p2);
+			data0 = float4(p0, 0);
+			data1 = float4(p1, 0);
+			data2 = float4(p2, 0);
+			i0 = i1 = i2 = 0;
+			return true;
+		}
 
 		const uint3 tri = prim.tri();
 		i0 = tri[0];
@@ -402,6 +421,15 @@ struct Surface
 			n1 = any(n1) ? normalize(n1) : 0;
 			n2 = any(n2) ? normalize(n2) : 0;
 			N = attribute_at_bary(n0, n1, n2, bary);
+		}
+
+		const bool is_box = geometry.flags & SHADERMESH_FLAG_BOXES;
+		half4 box_color = 1;
+		[branch]
+		if (is_box)
+		{
+			box_color = box_surface(geometry, inst, box_word, P, V, box_face);
+			N = box_face_normal(inst, box_face);
 		}
 		
 		if (is_backface && !is_hairparticle && !is_emittedparticle)
@@ -629,6 +657,8 @@ struct Surface
 			half4 vertexColor = attribute_at_bary(c0, c1, c2, bary);
 			baseColor *= vertexColor;
 		}
+
+		baseColor *= box_color;
 
 		[branch]
 		if (inst.vb_ao >= 0 && material.IsUsingVertexAO())
