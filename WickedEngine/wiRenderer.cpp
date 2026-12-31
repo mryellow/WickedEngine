@@ -3627,6 +3627,20 @@ void ProcessDeferredTextureRequests(CommandList cmd)
 	deferredMIPGenLock.unlock();
 }
 
+// The box an object's occlusion query draws: its bounding box, wider by an eighth of a pixel at the box's far end. A face of the object can lie
+//	on a face of its box, and the rasterizer snaps both to 1/256 of a pixel, each on its own triangles: a box no wider than that is covered by the
+//	object itself, which is then culled, found visible because it is not drawn, and drawn again, over and over.
+static AABB OcclusionTestBox(const AABB& box, const CameraComponent& camera)
+{
+	const float distance = wi::math::Distance(box.getCenter(), camera.Eye) + box.getRadius();
+	const float pixel = 2 * std::tan(camera.fov * 0.5f) * distance / std::max(1.0f, camera.height);
+	const float margin = std::max(0.001f, pixel * 0.125f);
+	AABB result = box;
+	result._min = XMFLOAT3(box._min.x - margin, box._min.y - margin, box._min.z - margin);
+	result._max = XMFLOAT3(box._max.x + margin, box._max.y + margin, box._max.z + margin);
+	return result;
+}
+
 void UpdateVisibility(Visibility& vis)
 {
 	// Perform parallel frustum culling and obtain closest reflector:
@@ -3784,7 +3798,7 @@ void UpdateVisibility(Visibility& vis)
 				{
 					if (object.IsRenderable() && object.occlusion.occlusionQueries[vis.scene->queryheap_idx] < 0)
 					{
-						if (aabb.intersects(vis.camera->Eye))
+						if (OcclusionTestBox(aabb, *vis.camera).intersects(vis.camera->Eye))
 						{
 							// camera is inside the instance, mark it as visible in this frame:
 							object.occlusion.occlusionHistory |= 1;
@@ -5914,14 +5928,7 @@ void OcclusionCulling_Render(const CameraComponent& camera, const Visibility& vi
 			const int queryIndex = object.occlusion.occlusionQueries[query_write];
 			if (queryIndex >= 0 && queryIndex < (int)vis.scene->queryHeap.desc.query_count)
 			{
-				AABB aabb = vis.scene->aabb_objects[objectIndex];
-				// extrude the bounding box a bit:
-				aabb._min.x -= 0.001f;
-				aabb._min.y -= 0.001f;
-				aabb._min.z -= 0.001f;
-				aabb._max.x += 0.001f;
-				aabb._max.y += 0.001f;
-				aabb._max.z += 0.001f;
+				const AABB aabb = OcclusionTestBox(vis.scene->aabb_objects[objectIndex], camera);
 				const XMMATRIX transform = aabb.getAsBoxMatrix() * VP;
 				device->PushConstants(&transform, sizeof(transform), cmd);
 
