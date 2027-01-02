@@ -38,7 +38,6 @@ void main(uint Gid : SV_GroupID, uint groupIndex : SV_GroupIndex)
 		return;
 	}
 
-	const float2 clipspace = uv_to_clipspace(uv);
 	RayDesc ray = CreateCameraRay(pixel);
 
 #ifdef PRIMITIVEID_UNIFORM
@@ -48,6 +47,7 @@ void main(uint Gid : SV_GroupID, uint groupIndex : SV_GroupIndex)
 #endif // PRIMITIVEID_UNIFORM
 
 	float3 pre;
+	float3 cur;
 	[branch]
 	if (primitiveID != 0)
 	{
@@ -62,17 +62,23 @@ void main(uint Gid : SV_GroupID, uint groupIndex : SV_GroupIndex)
 		if (surface.load(prim, ray.Origin, ray.Direction))
 		{
 			pre = surface.pre;
+			cur = surface.cur;
 		}
 	}
 	else
 	{
 		pre = ray.Origin + ray.Direction * GetCamera().z_far;
+		cur = pre;
 	}
 
-	float2 pos2D = clipspace;
-	float4 pos2DPrev = mul(GetCamera().previous_view_projection, float4(pre, 1));
+	// WEBridge (mygame docs/11076 §3.2): both frames' positions go through the same sums, the view first and then the projection. A world position
+	//	is rounded to a part of a pixel near the eye. Against the pixel's own exact place that rounding read as motion, up to a fifth of a pixel,
+	//	on a surface that stood still, and the temporal smoothing then took some of its pixels for moving ones. Here it cancels.
+	float4 pos2D = mul(GetCamera().projection, mul(GetCamera().view, float4(cur, 1)));
+	float4 pos2DPrev = mul(GetCamera().previous_projection, mul(GetCamera().previous_view, float4(pre, 1)));
 	if (pos2DPrev.w > 0)
 	{
+		pos2D.xy /= pos2D.w;
 		pos2DPrev.xy /= pos2DPrev.w;
 		float2 velocity = ((pos2DPrev.xy - GetCamera().temporalaa_jitter_prev) - (pos2D.xy - GetCamera().temporalaa_jitter)) * float2(0.5, -0.5);
 		output_velocity[pixel] = clamp(velocity, -1, 1);

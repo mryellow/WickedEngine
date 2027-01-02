@@ -346,6 +346,9 @@ struct Surface
 	uint box_face;
 	ClumpTriangle clump; // of a clump subset
 	float3 pre;
+#ifdef SURFACE_LOAD_ENABLE_WIND
+	float3 cur;				// WEBridge: this frame's position by the sums that give pre, so that the two are equal where the surface stands still
+#endif // SURFACE_LOAD_ENABLE_WIND
 
 	bool preload_internal(PrimitiveID prim)
 	{
@@ -1211,6 +1214,9 @@ struct Surface
 
 		bary = compute_barycentrics(rayOrigin, rayDirection, P0, P1, P2, hit_depth, is_backface);
 		P = rayOrigin + rayDirection * hit_depth;
+#ifdef SURFACE_LOAD_ENABLE_WIND
+		cur = attribute_at_bary(P0, P1, P2, bary);
+#endif // SURFACE_LOAD_ENABLE_WIND
 		V = -rayDirection;
 
 #ifdef SURFACE_LOAD_QUAD_DERIVATIVES
@@ -1247,6 +1253,9 @@ struct Surface
 
 		bary = compute_barycentrics(rayOrigin, rayDirection, P0, P1, P2, hit_depth, is_backface);
 		P = rayOrigin + rayDirection * hit_depth;
+#ifdef SURFACE_LOAD_ENABLE_WIND
+		cur = attribute_at_bary(P0, P1, P2, bary);
+#endif // SURFACE_LOAD_ENABLE_WIND
 		V = -rayDirection;
 
 #ifdef SURFACE_LOAD_QUAD_DERIVATIVES
