@@ -4214,20 +4214,32 @@ namespace wi::scene
 					else
 					{
 						subsetGeometry.meshletOffset = mesh.meshletCount;
-						subsetGeometry.meshletCount = triangle_count_to_meshlet_count(subset.boxCount > 0 ? 12u * subset.boxCount : subset.indexCount / 3u);
+						subsetGeometry.meshletCount = triangle_count_to_meshlet_count(subset.boxCount > 0 ? 12u * subset.boxCount : subset.clumpCount > 0 ? 64u * subset.clumpCount : subset.indexCount / 3u);
 					}
 					mesh.meshletCount += subsetGeometry.meshletCount;
 					if (material != nullptr && material->IsDoubleSided())
 					{
 						subsetGeometry.flags |= SHADERMESH_FLAG_DOUBLE_SIDED;
 					}
-					if (subset.boxCount > 0)
+					if (subset.boxCount > 0 || subset.clumpCount > 0)
 					{
-						// Boxes have none of the mesh's vertex streams, which are the other subsets':
-						subsetGeometry.flags |= SHADERMESH_FLAG_BOXES;
+						// Boxes and clumps have none of the mesh's vertex streams, which are the other subsets':
 						subsetGeometry.ib = subsetGeometry.ib_reorder = -1;
 						subsetGeometry.vb_pos_wind = subsetGeometry.vb_nor = subsetGeometry.vb_tan = -1;
 						subsetGeometry.vb_uvs = subsetGeometry.vb_atl = subsetGeometry.vb_pre = -1;
+					}
+					if (subset.clumpCount > 0)
+					{
+						subsetGeometry.flags |= SHADERMESH_FLAG_CLUMPS;
+						subsetGeometry.vb_col = wi::graphics::GetDevice()->GetDescriptorIndex(&clump_triangles, SubresourceType::SRV);
+						subsetGeometry.box_words = mesh.clump_words.descriptor_srv;
+						subsetGeometry.box_bytes = mesh.clump_places.descriptor_srv;
+						subsetGeometry.uv_range_min = XMFLOAT2(mesh.clumps.edge, (float)subset.clumpOffset);
+						assert(subsetGeometry.vb_col >= 0 && subsetGeometry.box_words >= 0 && subsetGeometry.box_bytes >= 0);
+					}
+					if (subset.boxCount > 0)
+					{
+						subsetGeometry.flags |= SHADERMESH_FLAG_BOXES;
 						subsetGeometry.vb_col = wi::graphics::GetDevice()->GetDescriptorIndex(&box_colors, SubresourceType::SRV);
 						subsetGeometry.box_words = mesh.box_words.descriptor_srv;
 						subsetGeometry.box_bytes = mesh.box_bytes.descriptor_srv;
@@ -9063,7 +9075,7 @@ namespace wi::scene
 
 	uint32_t Scene::ComputeObjectLODForView(const ObjectComponent& object, const AABB& aabb, const MeshComponent& mesh, const XMMATRIX& ViewProjection) const
 	{
-		if (mesh.GetLODCount() < 2)
+		if (mesh.GetLODCount() < 2 || mesh.IsCascadeLODEnabled())
 			return 0;
 		const float lod_max = float(mesh.GetLODCount() - 1);
 

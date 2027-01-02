@@ -529,6 +529,7 @@ enum SHADERMESH_FLAGS
 	SHADERMESH_FLAG_HAIRPARTICLE = 1 << 1,
 	SHADERMESH_FLAG_EMITTEDPARTICLE = 1 << 2,
 	SHADERMESH_FLAG_BOXES = 1 << 3, // the subset is boxes of cells (boxHF.hlsli)
+	SHADERMESH_FLAG_CLUMPS = 1 << 4, // the subset is clumps of the scene's triangles (clumpHF.hlsli)
 };
 
 // This is equivalent to a Mesh + MeshSubset
@@ -571,6 +572,11 @@ struct alignas(32) ShaderGeometry
 	// SHADERMESH_FLAG_BOXES: a box subset has no UVs, and their range holds the size of a cell and the cells a side
 	inline float GetBoxCellSize() { return uv_range_min.x; }
 	inline float GetBoxWidth() { return uv_range_min.y; }
+
+	// SHADERMESH_FLAG_CLUMPS: box_words is the clumps, box_bytes their places and vb_col the scene's clump triangles; it has no other slot,
+	//	and no UVs, whose range holds the length of the mesh's edge and the subset's first clump
+	inline float GetClumpEdge() { return uv_range_min.x; }
+	inline uint GetClumpFirst() { return (uint)uv_range_min.y; }
 
 	inline void init()
 	{

@@ -147,6 +147,9 @@
     <None Include="$(MSBuildThisFileDirectory)boxHF.hlsli">
       <Filter>HF</Filter>
     </None>
+    <None Include="$(MSBuildThisFileDirectory)clumpHF.hlsli">
+      <Filter>HF</Filter>
+    </None>
     <None Include="$(MSBuildThisFileDirectory)surfaceHF.hlsli">
       <Filter>HF</Filter>
     </None>

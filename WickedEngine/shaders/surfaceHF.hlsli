@@ -2,6 +2,7 @@
 #define WI_SURFACE_HF
 #include "globals.hlsli"
 #include "boxHF.hlsli"
+#include "clumpHF.hlsli"
 
 // hard coded value for surfaces with simplified lighting:
 //	occlusion = 1
@@ -341,6 +342,7 @@ struct Surface
 	float4 data2;
 	uint box_word; // of a box subset
 	uint box_face;
+	ClumpTriangle clump; // of a clump subset
 	float3 pre;
 
 	bool preload_internal(PrimitiveID prim)
@@ -356,7 +358,8 @@ struct Surface
 			return false;
 		geometry = load_geometry(geometryIndex);
 		const bool is_box = geometry.flags & SHADERMESH_FLAG_BOXES;
-		if (geometry.vb_pos_wind < 0 && !is_box)
+		const bool is_clump = geometry.flags & SHADERMESH_FLAG_CLUMPS;
+		if (geometry.vb_pos_wind < 0 && !is_box && !is_clump)
 			return false;
 
 #ifdef PRIMITIVEID_FROM_MESHLET_OPTIMIZED
@@ -384,6 +387,17 @@ struct Surface
 			data0 = float4(p0, 0);
 			data1 = float4(p1, 0);
 			data2 = float4(p2, 0);
+			i0 = i1 = i2 = 0;
+			return true;
+		}
+
+		[branch]
+		if (is_clump)
+		{
+			clump = clump_triangle(geometry, prim.primitiveIndex);
+			data0 = float4(clump.positions[0], 0);
+			data1 = float4(clump.positions[1], 0);
+			data2 = float4(clump.positions[2], 0);
 			i0 = i1 = i2 = 0;
 			return true;
 		}
@@ -431,8 +445,18 @@ struct Surface
 			box_color = box_surface(geometry, inst, box_word, P, V, box_face);
 			N = box_face_normal(inst, box_face);
 		}
+
+		const bool is_clump = geometry.flags & SHADERMESH_FLAG_CLUMPS;
+		[branch]
+		if (is_clump)
+		{
+			// The object is only moved, so the mesh's directions are the world's:
+			const float3 across = cross(data1.xyz - data0.xyz, data2.xyz - data0.xyz);
+			N = clump_facing(attribute_at_bary(clump.normals[0], clump.normals[1], clump.normals[2], bary), across, V);
+			box_color.rgb = clump.color;
+		}
 		
-		if (is_backface && !is_hairparticle && !is_emittedparticle)
+		if (is_backface && !is_hairparticle && !is_emittedparticle && !is_clump)
 		{
 			N = -N;
 		}

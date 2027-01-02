@@ -668,6 +668,7 @@ namespace wi::scene
 			BVH_ENABLED = 1 << 8,
 			QUANTIZED_POSITIONS_DISABLED = 1 << 9,
 			CLUSTER_LOD = 1 << 10,
+			CASCADE_LOD = 1 << 11,
 		};
 		// *uint32_t _flags is moved down for better struct padding...
 
@@ -701,6 +702,8 @@ namespace wi::scene
 			uint32_t materialIndex = 0;
 			uint32_t flags = 0;
 			uint32_t boxCount = 0; // not 0: the subset is this many boxes (Boxes below) and has no index
+			uint32_t clumpCount = 0; // not 0: the subset is this many clumps (Clumps below), from this one, and has no index
+			uint32_t clumpOffset = 0;
 
 			constexpr bool IsDoubleSided() const { return flags & MESH_SUBSET_DOUBLESIDED; }
 		};
@@ -718,6 +721,17 @@ namespace wi::scene
 			wi::primitive::AABB aabb; // of the boxes as they are drawn
 		};
 		Boxes boxes;
+
+		// WEBridge (mygame docs/11068): the clumps of the mesh's clump subsets, one a level of detail (shaders/clumpHF.hlsli has the words' form), not serialized.
+		//	What is said of boxes is true of them, but that they draw triangles of Scene::clump_triangles, in those triangles' own colors
+		struct Clumps
+		{
+			wi::vector<XMUINT4> places;
+			wi::vector<uint32_t> words; // one a clump
+			float edge = 0; // the length that the places' coordinates are parts of
+			wi::primitive::AABB aabb; // of the clumps as they are drawn
+		};
+		Clumps clumps;
 
 		wi::ecs::Entity armatureID = wi::ecs::INVALID_ENTITY;
 
@@ -775,6 +789,8 @@ namespace wi::scene
 		BufferView vb_lod;
 		BufferView box_words;
 		BufferView box_bytes;
+		BufferView clump_places;
+		BufferView clump_words;
 		BufferView so_pos;
 		BufferView so_nor;
 		BufferView so_tan;
@@ -829,6 +845,10 @@ namespace wi::scene
 		//	This increases cluster memory and CreateRenderData() time. CreateRenderData() must be called after changing this.
 		constexpr void SetClusterLODEnabled(bool value) { set_flag(_flags, CLUSTER_LOD, value); }
 
+		// WEBridge (mygame docs/11070): the levels of detail are for a directional light's shadow cascades alone. The first cascade draws level 0,
+		//	the next level 1, and those past the last level draw the last. Everything else draws level 0
+		constexpr void SetCascadeLODEnabled(bool value) { set_flag(_flags, CASCADE_LOD, value); }
+
 		constexpr bool IsRenderable() const { return _flags & RENDERABLE; }
 		constexpr bool IsDoubleSided() const { return _flags & DOUBLE_SIDED; }
 		constexpr bool IsDoubleSidedShadow() const { return _flags & DOUBLE_SIDED_SHADOW; }
@@ -836,6 +856,7 @@ namespace wi::scene
 		constexpr bool IsBVHEnabled() const { return _flags & BVH_ENABLED; }
 		constexpr bool IsQuantizedPositionsDisabled() const { return _flags & QUANTIZED_POSITIONS_DISABLED; }
 		constexpr bool IsClusterLODEnabled() const { return _flags & CLUSTER_LOD; }
+		constexpr bool IsCascadeLODEnabled() const { return _flags & CASCADE_LOD; }
 
 		constexpr float GetTessellationFactor() const { return tessellationFactor; }
 		constexpr bool IsSkinned() const { return armatureID != wi::ecs::INVALID_ENTITY; }

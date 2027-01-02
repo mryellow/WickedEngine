@@ -47,6 +47,7 @@
 #include "ShaderInterop_DDGI.h"
 #include "shadingHF.hlsli"
 #include "boxHF.hlsli"
+#include "clumpHF.hlsli"
 
 // DEFINITIONS
 //////////////////
@@ -362,7 +363,7 @@ struct PixelInput
 #ifdef OBJECTSHADER_USE_NORMAL
 	float3 nor : NORMAL;
 #ifndef OBJECTSHADER_COMPILE_MS
-	uint box : BOX; // box_pack_surface(), or 0 where the subset is not boxes
+	uint box : BOX; // box_pack_surface(), CLUMP_SURFACE, or 0 where the subset is neither boxes nor clumps
 #endif // OBJECTSHADER_COMPILE_MS
 #endif // OBJECTSHADER_USE_NORMAL
 
@@ -446,14 +447,22 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 
 	VertexSurface surface;
 
-#ifndef OBJECTSHADER_COMPILE_MS // a mesh with boxes has no clusters
+#ifndef OBJECTSHADER_COMPILE_MS // a mesh with boxes or clumps has no clusters
 	const bool is_box = GetMesh().flags & SHADERMESH_FLAG_BOXES;
+	const bool is_clump = GetMesh().flags & SHADERMESH_FLAG_CLUMPS;
 	BoxVertex box = (BoxVertex)0;
 	[branch]
 	if (is_box)
 	{
 		box = box_vertex(GetMesh(), input.GetInstance(), camera, input.vertexID);
 		surface.create(material, input, float4(box.position, 0));
+	}
+	else if (is_clump)
+	{
+		const ClumpVertex clump = clump_vertex(GetMesh(), input.vertexID);
+		surface.create(material, input, float4(clump.position, 0));
+		surface.normal = normalize(mul(input.GetInstance().transformRaw.GetMatrixAdjoint(), clump.normal));
+		surface.color.rgb *= clump.color;
 	}
 	else
 #endif // OBJECTSHADER_COMPILE_MS
@@ -505,11 +514,11 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 #endif // OBJECTSHADER_USE_INSTANCEINDEX || OBJECTSHADER_USE_DITHERING || OBJECTSHADER_USE_CAMERAINDEX
 
 #ifdef OBJECTSHADER_USE_NORMAL
-	Out.box = box.surfaceID;
+	Out.box = is_clump ? CLUMP_SURFACE : box.surfaceID;
 #endif // OBJECTSHADER_USE_NORMAL
 	
 #if defined(PREPASS) && defined(OBJECTSHADER_USE_PROVOKING_INDEX_BUFFER)
-	Out.primitiveID = is_box ? input.GetPrimitiveID(box.triangleID) : input.GetPrimitiveID();
+	Out.primitiveID = is_box ? input.GetPrimitiveID(box.triangleID) : is_clump ? input.GetPrimitiveID(input.vertexID / 3u) : input.GetPrimitiveID();
 #endif // defined(PREPASS) && defined(OBJECTSHADER_USE_PROVOKING_INDEX_BUFFER)
 
 #if !defined(OBJECTSHADER_COMPILE_PS)
@@ -621,8 +630,13 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 		input.nor = -input.nor;
 	}
 #ifdef OBJECTSHADER_USE_INSTANCEINDEX
+	const float3 across = cross(ddx_coarse(surface.P), ddy_coarse(surface.P));
 	[branch]
-	if (input.box != 0)
+	if (input.box == CLUMP_SURFACE)
+	{
+		input.nor = clump_facing(input.nor, across, surface.V); // whichever way the flip above left it
+	}
+	else if (input.box != 0)
 	{
 		// The winding of a drawn box depends on the eye, so its normal is its face's own and is not flipped:
 		ShaderGeometry geometry = GetMesh();

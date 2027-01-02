@@ -3277,10 +3277,11 @@ void RenderMeshes(
 		{
 			const MeshComponent::MeshSubset& subset = mesh.subsets[subsetIndex];
 			const bool boxes = subset.boxCount > 0;
-			if ((subset.indexCount == 0 && !boxes) || subset.materialIndex >= vis.scene->materials.GetCount())
+			const bool clumps = subset.clumpCount > 0;
+			if ((subset.indexCount == 0 && !boxes && !clumps) || subset.materialIndex >= vis.scene->materials.GetCount())
 				continue;
-			if (boxes && renderPass == RENDERPASS_VOXELIZE)
-				continue; // boxes are not voxelized
+			if ((boxes || clumps) && renderPass == RENDERPASS_VOXELIZE)
+				continue; // boxes and clumps are not voxelized
 			const MaterialComponent& material = vis.scene->materials[subset.materialIndex];
 
 			if (skip_planareflection_objects && material.HasPlanarReflection())
@@ -3328,7 +3329,7 @@ void RenderMeshes(
 					{
 					case RENDERPASS_MAIN:
 					{
-						const bool doublesided = mesh.IsDoubleSided() || material.IsDoubleSided() || boxes;
+						const bool doublesided = mesh.IsDoubleSided() || material.IsDoubleSided() || boxes || clumps;
 						if (meshShaderRequested)
 						{
 							pso = doublesided ? &PSO_object_wire_mesh_shader_doublesided : &PSO_object_wire_mesh_shader;
@@ -3366,7 +3367,7 @@ void RenderMeshes(
 						variant.bits.shadertype = material.shaderType;
 					}
 					variant.bits.blendmode = material.GetBlendMode();
-					variant.bits.cullmode = (mesh.IsDoubleSided() || material.IsDoubleSided() || (shadowRendering && mesh.IsDoubleSidedShadow()) || boxes) ? (uint32_t)CullMode::NONE : (uint32_t)CullMode::BACK;
+					variant.bits.cullmode = (mesh.IsDoubleSided() || material.IsDoubleSided() || (shadowRendering && mesh.IsDoubleSidedShadow()) || boxes || clumps) ? (uint32_t)CullMode::NONE : (uint32_t)CullMode::BACK;
 					variant.bits.tessellation = tessellatorRequested;
 					variant.bits.alphatest = alphatestRequested;
 					variant.bits.sample_count = renderpass_info.sample_count;
@@ -3405,7 +3406,7 @@ void RenderMeshes(
 			const IndexBufferFormat ibformat = boxes ? IndexBufferFormat::UINT32 : (provokingIBRequired ? mesh.GetProvokingIndexFormat() : mesh.GetIndexFormat());
 			const void* ibinternal = ib->internal_state.get();
 
-			if (!meshShaderPSO && (prev_ib_internal != ibinternal || prev_ibformat != ibformat))
+			if (!meshShaderPSO && !clumps && (prev_ib_internal != ibinternal || prev_ibformat != ibformat))
 			{
 				prev_ib_internal = ibinternal;
 				prev_ibformat = ibformat;
@@ -3438,6 +3439,10 @@ void RenderMeshes(
 				indexOffset = lamp_shadow ? BOX_INDEX_CAPACITY * BOX_NEAR_INDEX_COUNT : 0;
 				indexCount = subset.boxCount * (lamp_shadow ? BOX_ALL_INDEX_COUNT : BOX_NEAR_INDEX_COUNT);
 			}
+			else if (clumps)
+			{
+				// 64 triangles a clump, with no index
+			}
 			else if (mesh.generalBufferOffsetAllocation.IsValid())
 			{
 				// In case the mesh general buffer is suballocated, the indexOffset is calculated relative to the beginning of the aliased buffer block:
@@ -3457,6 +3462,10 @@ void RenderMeshes(
 				{
 					device->DispatchMesh((mesh.cluster_ranges[subsetIndex].clusterCount + 31) / 32, instancedBatch.instanceCount, 1, cmd);
 				}
+				else if (clumps)
+				{
+					device->DrawInstanced(192u * subset.clumpCount, instancedBatch.instanceCount, 0, 0, cmd);
+				}
 				else
 				{
 					device->DrawIndexedInstanced(indexCount, instancedBatch.instanceCount, indexOffset, 0, 0, cmd);
@@ -3468,6 +3477,10 @@ void RenderMeshes(
 			if (meshShaderPSO)
 			{
 				device->DispatchMesh((mesh.cluster_ranges[subsetIndex].clusterCount + 31) / 32, instancedBatch.instanceCount, 1, cmd);
+			}
+			else if (clumps)
+			{
+				device->DrawInstanced(192u * subset.clumpCount, instancedBatch.instanceCount, 0, 0, cmd);
 			}
 			else
 			{
@@ -6834,7 +6847,7 @@ void DrawShadowmaps(
 	const XMVECTOR EYE = vis.camera->GetEye();
 
 	CameraCB cb = camera_cb_null;
-	constexpr uint32_t max_camera_count = arraysize(CameraCB::cameras);
+	static constexpr uint32_t max_camera_count = arraysize(CameraCB::cameras); // static: MSVC has it no constant in a lambda otherwise
 	const uint32_t max_viewport_count = std::min(device->GetMaxViewportCount(), max_camera_count);
 	Viewport viewports[max_camera_count];
 	wi::graphics::Rect scissors[max_camera_count];
@@ -6873,6 +6886,12 @@ void DrawShadowmaps(
 
 		renderQueue.init();
 		renderQueue_transparent.init();
+
+		uint16_t cascade_views[max_camera_count] = {}; // the views that are each cascade; a lamp's are all the first's
+		for (uint32_t view = 0; view < view_count; ++view)
+		{
+			cascade_views[lamp_batch ? 0 : cascade_indices[view]] |= 1u << view;
+		}
 
 		for (size_t i = 0; i < vis.scene->aabb_objects.size(); ++i)
 		{
@@ -6916,16 +6935,37 @@ void DrawShadowmaps(
 					if (camera_mask == 0)
 						continue;
 
-					RenderBatch batch;
-					batch.Create(object.mesh_index, uint32_t(i), 0, object.sort_bits, camera_mask, shadow_lod);
+					const auto add_batch = [&](uint16_t mask, uint8_t lod) {
+						if (mask == 0)
+							return;
+						RenderBatch batch;
+						batch.Create(object.mesh_index, uint32_t(i), 0, object.sort_bits, mask, lod);
 
-					if (filterMask & FILTER_OPAQUE)
+						if (filterMask & FILTER_OPAQUE)
+						{
+							renderQueue.add(batch);
+						}
+						if (transparent)
+						{
+							renderQueue_transparent.add(batch);
+						}
+					};
+					const MeshComponent& mesh = vis.scene->meshes[object.mesh_index];
+					if (mesh.IsCascadeLODEnabled())
 					{
-						renderQueue.add(batch);
+						// WEBridge (mygame docs/11070): each cascade has its own level, the last level all the cascades that are left
+						const uint32_t last = std::min(mesh.GetLODCount(), max_camera_count) - 1;
+						uint16_t rest = camera_mask;
+						for (uint32_t lod = 0; lod < last; ++lod)
+						{
+							add_batch(camera_mask & cascade_views[lod], (uint8_t)lod);
+							rest &= ~cascade_views[lod];
+						}
+						add_batch(rest, (uint8_t)last);
 					}
-					if (transparent)
+					else
 					{
-						renderQueue_transparent.add(batch);
+						add_batch(camera_mask, shadow_lod);
 					}
 				}
 			}

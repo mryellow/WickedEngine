@@ -142,6 +142,8 @@ namespace wi::scene
 
 		// WEBridge (mygame docs/11032): the 256 colors that box subsets index, a typed buffer. The application's to make
 		wi::graphics::GPUBuffer box_colors;
+		// WEBridge (mygame docs/11068): the triangles that clump subsets draw (shaders/clumpHF.hlsli has their form), a typed buffer of uint4. Likewise
+		wi::graphics::GPUBuffer clump_triangles;
 
 		// Materials for bindless visibility indexing:
 		wi::graphics::GPUBuffer materialUploadBuffer[wi::graphics::GraphicsDevice::GetBufferCount()];

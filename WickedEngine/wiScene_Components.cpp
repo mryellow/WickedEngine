@@ -552,6 +552,8 @@ namespace wi::scene
 		vb_lod = {};
 		box_words = {};
 		box_bytes = {};
+		clump_places = {};
+		clump_words = {};
 		so_pos = {};
 		so_nor = {};
 		so_tan = {};
@@ -602,9 +604,10 @@ namespace wi::scene
 		wi::vector<unsigned int> provoke(indices.size()); // mesh needs to be drawn with this as index buffer when SV_PrimitiveID is required
 		wi::vector<unsigned int> reorder(vertex_positions.size() + indices.size() / 3); // This can be used as vertexID lookup from current index
 		const bool has_boxes = !boxes.words.empty();
-		assert(!has_boxes || IsQuantizedPositionsDisabled());
-		const bool has_vertices = !indices.empty(); // a mesh with boxes can be without
-		assert(has_vertices || has_boxes);
+		const bool has_clumps = !clumps.words.empty();
+		assert(!(has_boxes || has_clumps) || IsQuantizedPositionsDisabled());
+		const bool has_vertices = !indices.empty(); // a mesh with boxes or clumps can be without
+		assert(has_vertices || has_boxes || has_clumps);
 		if (has_vertices)
 		{
 			reorder.resize(meshopt_generateProvokingIndexBuffer(&provoke[0], &reorder[0], &indices[0], indices.size(), vertex_positions.size()));
@@ -625,6 +628,11 @@ namespace wi::scene
 		{
 			_min = wi::math::Min(_min, boxes.aabb._min);
 			_max = wi::math::Max(_max, boxes.aabb._max);
+		}
+		if (has_clumps)
+		{
+			_min = wi::math::Min(_min, clumps.aabb._min);
+			_max = wi::math::Max(_max, clumps.aabb._max);
 		}
 		aabb = AABB(_min, _max);
 
@@ -749,7 +757,9 @@ namespace wi::scene
 			align(uint64_t(vertex_boneindices.size() * sizeof(Vertex_BON)), alignment) +
 			align(uint64_t(vertex_boneindices2.size() * sizeof(Vertex_BON)), alignment) +
 			align(uint64_t(boxes.words.size() * sizeof(uint32_t)), alignment) +
-			align(uint64_t(boxes.bytes.size()), alignment)
+			align(uint64_t(boxes.bytes.size()), alignment) +
+			align(uint64_t(clumps.places.size() * sizeof(XMUINT4)), alignment) +
+			align(uint64_t(clumps.words.size() * sizeof(uint32_t)), alignment)
 			;
 
 		constexpr Format morph_format = Format::R16G16B16A16_FLOAT;
@@ -771,7 +781,7 @@ namespace wi::scene
 		wi::vector<ShaderClusterLOD> cluster_lods;
 		cluster_ranges.clear();
 
-		if (wi::renderer::IsMeshShaderAllowed() && !has_boxes)
+		if (wi::renderer::IsMeshShaderAllowed() && !has_boxes && !has_clumps)
 		{
 			const size_t max_vertices = MESHLET_VERTEX_COUNT;
 			const size_t max_triangles = MESHLET_TRIANGLE_COUNT;
@@ -1392,6 +1402,17 @@ namespace wi::scene
 				std::memcpy(buffer_data + buffer_offset, boxes.bytes.data(), box_bytes.size);
 				buffer_offset += align(box_bytes.size, alignment);
 			}
+			if (has_clumps)
+			{
+				clump_places.offset = buffer_offset;
+				clump_places.size = clumps.places.size() * sizeof(XMUINT4);
+				std::memcpy(buffer_data + buffer_offset, clumps.places.data(), clump_places.size);
+				buffer_offset += align(clump_places.size, alignment);
+				clump_words.offset = buffer_offset;
+				clump_words.size = clumps.words.size() * sizeof(uint32_t);
+				std::memcpy(buffer_data + buffer_offset, clumps.words.data(), clump_words.size);
+				buffer_offset += align(clump_words.size, alignment);
+			}
 		};
 
 		// The suballocation strategy is used to have all mesh buffers reside in a global buffer
@@ -1422,6 +1443,15 @@ namespace wi::scene
 			box_words.descriptor_srv = device->GetDescriptorIndex(&generalBuffer, SubresourceType::SRV, box_words.subresource_srv);
 			box_bytes.subresource_srv = device->CreateSubresource(&generalBuffer, SubresourceType::SRV, box_bytes.offset, box_bytes.size, &bytes_format);
 			box_bytes.descriptor_srv = device->GetDescriptorIndex(&generalBuffer, SubresourceType::SRV, box_bytes.subresource_srv);
+		}
+		if (has_clumps)
+		{
+			constexpr Format places_format = Format::R32G32B32A32_UINT;
+			constexpr Format words_format = Format::R32_UINT;
+			clump_places.subresource_srv = device->CreateSubresource(&generalBuffer, SubresourceType::SRV, clump_places.offset, clump_places.size, &places_format);
+			clump_places.descriptor_srv = device->GetDescriptorIndex(&generalBuffer, SubresourceType::SRV, clump_places.subresource_srv);
+			clump_words.subresource_srv = device->CreateSubresource(&generalBuffer, SubresourceType::SRV, clump_words.offset, clump_words.size, &words_format);
+			clump_words.descriptor_srv = device->GetDescriptorIndex(&generalBuffer, SubresourceType::SRV, clump_words.subresource_srv);
 		}
 		if (!has_vertices)
 			return;

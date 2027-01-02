@@ -304,7 +304,7 @@ void main(
 #endif // defined(OBJECTSHADER_LAYOUT_PREPASS) || defined(OBJECTSHADER_LAYOUT_PREPASS_TEX)
 		
 #ifdef OBJECTSHADER_USE_NORMAL
-		primitives[ti].box = 0; // a mesh with boxes has no clusters
+		primitives[ti].box = 0; // a mesh with boxes or clumps has no clusters
 #endif // OBJECTSHADER_USE_NORMAL
 
 #ifdef OBJECTSHADER_USE_RENDERTARGETARRAYINDEX
