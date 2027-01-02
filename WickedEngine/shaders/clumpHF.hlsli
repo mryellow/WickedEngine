@@ -10,13 +10,14 @@
 //	A place, 4 words: where its foot is, x and z and then y, 16 bits each in 1/65536 of the mesh's edge, and above y how far a low corner
 //		goes down, in the same unit; its turn in 8 bits, 1/256 of a turn, and its lean along x and along z in going up one, 12 bits each,
 //		signed, 1/256; and the length of one step of a triangle's coordinates, a float.
-//	A triangle, 8 words: nine signed 16-bit coordinates, x y z a corner with y up, and 16 bits of 0; then a word a corner, its normal, octahedral,
+//	A triangle, 8 words: nine signed 16-bit coordinates, x y z a corner with y up, and over the last a byte of how much of the sky's
+//		light reaches it and a byte of how much light comes through it from behind, both of 255; then a word a corner, its normal, octahedral,
 //		x in the low 12 bits and z in the next, under a byte of the triangle's color, red, green and blue, each the square root of its value.
 //	A low corner is one at y 0. Coordinates are on the application's axes, whose Z is the engine's negated.
 //	The object of such a mesh is only moved, never turned nor scaled.
 
 static const uint CLUMP_TRIANGLES = 64u;
-static const uint CLUMP_SURFACE = 1u << 30u; // what a vertex gives in the place of box_pack_surface()
+static const uint CLUMP_SURFACE = 1u << 30u; // with clump_light's second byte below it, what a vertex gives in the place of box_pack_surface()
 
 struct ClumpPlacing
 {
@@ -86,6 +87,8 @@ inline float3 clump_normal(uint word)
 	}
 	return normalize(float3(n.x, n.y, -n.z));
 }
+// How much of the sky's light reaches a triangle, and how much light comes through it, each of 255:
+inline uint2 clump_light(uint word) { return uint2((word >> 16u) & 0xFFu, word >> 24u); }
 inline half3 clump_color(uint3 words)
 {
 	const float3 root = float3(words >> 24u) / 255.0;
@@ -97,6 +100,7 @@ struct ClumpVertex
 	float3 position; // in the mesh
 	float3 normal;
 	half3 color;
+	uint2 light; // clump_light
 };
 // vertexID: 192 * clump + 3 * triangle + corner
 ClumpVertex clump_vertex(in ShaderGeometry geometry, uint vertexID)
@@ -111,6 +115,7 @@ ClumpVertex clump_vertex(in ShaderGeometry geometry, uint vertexID)
 	vertex.position = placing.place(clump_corner(first, second.x, corner));
 	vertex.normal = placing.rotate(clump_normal(second[corner + 1]));
 	vertex.color = clump_color(second.yzw);
+	vertex.light = clump_light(second.x);
 	return vertex;
 }
 
@@ -119,6 +124,7 @@ struct ClumpTriangle
 	float3 positions[3]; // in the mesh
 	float3 normals[3];
 	half3 color;
+	uint2 light;
 };
 ClumpTriangle clump_triangle(in ShaderGeometry geometry, uint primitiveIndex)
 {
@@ -133,6 +139,7 @@ ClumpTriangle clump_triangle(in ShaderGeometry geometry, uint primitiveIndex)
 		t.normals[corner] = placing.rotate(clump_normal(second[corner + 1]));
 	}
 	t.color = clump_color(second.yzw);
+	t.light = clump_light(second.x);
 	return t;
 }
 

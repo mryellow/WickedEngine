@@ -81,6 +81,7 @@ struct Surface
 	half3 emissiveColor;	// light emission [0 -> 1]
 	float4 refraction;		// refraction color (rgb), refraction amount (a)
 	half transmission;		// transmission factor
+	half through;			// WEBridge (mygame docs/11070): the share of the light on the other side that comes through, as through a leaf
 	min16uint2 pixel;		// pixel coordinate (used for randomization effects)
 	float2 screenUV;		// pixel coordinate in UV space [0 -> 1] (used for randomization effects)
 	half4 T;				// tangent
@@ -139,6 +140,7 @@ struct Surface
 		emissiveColor = 0;
 		refraction = 0;
 		transmission = 0;
+		through = 0;
 		pixel = 0;
 		screenUV = 0;
 		T = 0;
@@ -454,6 +456,8 @@ struct Surface
 			const float3 across = cross(data1.xyz - data0.xyz, data2.xyz - data0.xyz);
 			N = clump_facing(attribute_at_bary(clump.normals[0], clump.normals[1], clump.normals[2], bary), across, V);
 			box_color.rgb = clump.color;
+			occlusion *= clump.light.x / 255.0;
+			through = clump.light.y / 255.0;
 		}
 		
 		if (is_backface && !is_hairparticle && !is_emittedparticle && !is_clump)

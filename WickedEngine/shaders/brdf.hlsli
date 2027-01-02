@@ -145,8 +145,10 @@ struct SurfaceToLight
 		NdotL_sss = (NdotL_sss + surface.sss.rgb) * surface.sss_inv.rgb;
 #endif // CARTOON
 
+		const half behind = saturate(-NdotL); // WEBridge (mygame docs/11070): light on a leaf's other side
+
 		NdotL = saturate(NdotL);
-		NdotL_sss = saturate(NdotL_sss);
+		NdotL_sss = saturate(NdotL_sss) + surface.through * behind;
 	}
 };
 

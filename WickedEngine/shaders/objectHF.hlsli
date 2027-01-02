@@ -363,7 +363,7 @@ struct PixelInput
 #ifdef OBJECTSHADER_USE_NORMAL
 	float3 nor : NORMAL;
 #ifndef OBJECTSHADER_COMPILE_MS
-	uint box : BOX; // box_pack_surface(), CLUMP_SURFACE, or 0 where the subset is neither boxes nor clumps
+	uint box : BOX; // box_pack_surface(), CLUMP_SURFACE and what comes through, or 0 where the subset is neither boxes nor clumps
 #endif // OBJECTSHADER_COMPILE_MS
 #endif // OBJECTSHADER_USE_NORMAL
 
@@ -451,6 +451,7 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 	const bool is_box = GetMesh().flags & SHADERMESH_FLAG_BOXES;
 	const bool is_clump = GetMesh().flags & SHADERMESH_FLAG_CLUMPS;
 	BoxVertex box = (BoxVertex)0;
+	uint clump_through = 0;
 	[branch]
 	if (is_box)
 	{
@@ -463,6 +464,8 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 		surface.create(material, input, float4(clump.position, 0));
 		surface.normal = normalize(mul(input.GetInstance().transformRaw.GetMatrixAdjoint(), clump.normal));
 		surface.color.rgb *= clump.color;
+		surface.ao = clump.light.x / 255.0;
+		clump_through = clump.light.y;
 	}
 	else
 #endif // OBJECTSHADER_COMPILE_MS
@@ -514,7 +517,7 @@ PixelInput vertex_to_pixel_export(VertexInput input)
 #endif // OBJECTSHADER_USE_INSTANCEINDEX || OBJECTSHADER_USE_DITHERING || OBJECTSHADER_USE_CAMERAINDEX
 
 #ifdef OBJECTSHADER_USE_NORMAL
-	Out.box = is_clump ? CLUMP_SURFACE : box.surfaceID;
+	Out.box = is_clump ? CLUMP_SURFACE | clump_through : box.surfaceID;
 #endif // OBJECTSHADER_USE_NORMAL
 	
 #if defined(PREPASS) && defined(OBJECTSHADER_USE_PROVOKING_INDEX_BUFFER)
@@ -632,8 +635,9 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 #ifdef OBJECTSHADER_USE_INSTANCEINDEX
 	const float3 across = cross(ddx_coarse(surface.P), ddy_coarse(surface.P));
 	[branch]
-	if (input.box == CLUMP_SURFACE)
+	if (input.box & CLUMP_SURFACE)
 	{
+		surface.through = (input.box & 0xFFu) / 255.0;
 		input.nor = clump_facing(input.nor, across, surface.V); // whichever way the flip above left it
 	}
 	else if (input.box != 0)
@@ -965,7 +969,7 @@ float4 main(PixelInput input, in bool is_frontface : SV_IsFrontFace APPEND_COVER
 
 	surface.update();
 
-	half3 ambient = GetAmbient(surface.N);
+	half3 ambient = GetAmbient(surface);
 	ambient = lerp(ambient, ambient * surface.sss.rgb, saturate(surface.sss.a));
 
 	Lighting lighting;

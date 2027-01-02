@@ -536,6 +536,17 @@ inline half3 GetAmbient(in float3 N)
 
 	return ambient;
 }
+// WEBridge (mygame docs/11070): with what comes through a leaf from its other side
+inline half3 GetAmbient(in Surface surface)
+{
+	half3 ambient = GetAmbient(surface.N);
+	[branch]
+	if (surface.through > 0)
+	{
+		ambient += surface.through * GetAmbient(-surface.N);
+	}
+	return ambient;
+}
 
 // surface:				surface descriptor
 // MIP:					mip level to sample
